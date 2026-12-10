@@ -15,6 +15,7 @@ import { getAxiosProxyConfig } from '../proxy.js';
 // Parsed response with pagination metadata
 export interface NewznabParsedResponse {
   results: NZBSearchResult[];
+  validFeed?: boolean; // diagnostic only; existing result semantics unchanged
   total?: number;    // from <newznab:response total="...">
   offset?: number;   // from <newznab:response offset="...">
 }
@@ -23,6 +24,7 @@ export interface NewznabParsedResponse {
 // Extracts NZBSearchResult[] plus total/offset from <newznab:response>
 export async function parseNewznabXmlWithMeta(xmlData: string): Promise<NewznabParsedResponse> {
   const parsed = await parseStringPromise(xmlData);
+  const validFeed = !!parsed?.rss?.channel?.[0] && !parsed.rss.channel[0].error;
 
   // Extract pagination from <newznab:response offset="0" total="500" />
   let total: number | undefined;
@@ -34,7 +36,7 @@ export async function parseNewznabXmlWithMeta(xmlData: string): Promise<NewznabP
   }
 
   if (!parsed.rss?.channel?.[0]?.item) {
-    return { results: [], total, offset };
+    return { results: [], total, offset, validFeed };
   }
 
   const items = parsed.rss.channel[0].item;
@@ -76,7 +78,7 @@ export async function parseNewznabXmlWithMeta(xmlData: string): Promise<NewznabP
     };
   });
 
-  return { results, total, offset };
+  return { results, total, offset, validFeed };
 }
 
 // Backward-compatible wrapper — extracts NZBSearchResult[] only

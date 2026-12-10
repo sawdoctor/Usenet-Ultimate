@@ -1,5 +1,6 @@
 /** Passive, per-manifest, bounded metadata only. No search or grab. */
 import { createHash } from 'node:crypto';
+import type { SearchTransportEvidence } from './searchTransportEvidence.js';
 
 export interface SearchIdentity {
   type: 'movie' | 'series';
@@ -14,6 +15,7 @@ export interface PipelineCounts {
   preFiltered: number;
   clientFiltered: number;
   afterDeadCache: number;
+  transport?: SearchTransportEvidence;
 }
 
 export function identityKey(id: SearchIdentity): string | undefined {

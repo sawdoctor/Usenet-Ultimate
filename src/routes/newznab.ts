@@ -35,6 +35,8 @@ import { recordHealthCheck, recordPasswordEvidence, recordGrab, recordDeadCacheE
 import { trackGrab } from '../statsTracker.js';
 import { generateNewznabReference, verifyNewznabReference } from '../auth/auth.js';
 
+import { observeTransport, recordOrchestrationFailure } from './searchTransportEvidence.js';
+
 const MAX_RESULTS = 100;
 const RSS_LIMIT = 100;
 const NZB_MAX_BYTES = 50 * 1024 * 1024;
@@ -493,10 +495,10 @@ async function pipelineSearch(
     tvdbIdFromRequest,
   };
 
-  const [indexerResults, easynewsResults] = await Promise.all([
-    indexManagerSearch(searchCtx).catch(() => []),
-    easynewsSearch(searchCtx).catch(() => []),
-  ]);
+  const { result: [indexerResults, easynewsResults], transport } = await observeTransport(() => Promise.all([
+    indexManagerSearch(searchCtx).catch(() => { recordOrchestrationFailure(); return []; }),
+    easynewsSearch(searchCtx).catch(() => { recordOrchestrationFailure(); return []; }),
+  ]));
 
   const allRaw = [...(indexerResults || []), ...(easynewsResults || [])];
   const { results: preFiltered, deprioritizedPacks } = deduplicateAndPreFilter(
@@ -549,7 +551,7 @@ async function pipelineSearch(
   const at = Date.now();
   const snapshot: SearchSnapshot = { at, results: healthyResults, evidence: {
     observedAtMs: at, raw: allRaw.length, preFiltered: preFiltered.length,
-    clientFiltered: finalResults.length, afterDeadCache: healthyResults.length,
+    clientFiltered: finalResults.length, afterDeadCache: healthyResults.length, transport,
   } };
   searchCache.set(cacheKey, snapshot);
   if (searchCache.size > 500) searchCache.clear();

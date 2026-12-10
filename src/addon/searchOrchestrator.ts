@@ -6,6 +6,7 @@
  */
 
 import { config } from '../config/index.js';
+import { recordOrchestrationFailure } from '../routes/searchTransportEvidence.js';
 import { UsenetSearcher } from '../parsers/usenetSearcher.js';
 import { withBuffer, flushBuffer, withSubBuffer, slog, type LogEntry } from '../parsers/searchLogger.js';
 import { trackQuery } from '../statsTracker.js';
@@ -142,6 +143,7 @@ export async function indexManagerSearch(ctx: SearchContext): Promise<any[]> {
       return results;
     } catch (error) {
       const responseTime = Date.now() - startTime;
+      recordOrchestrationFailure();
       trackQuery('Prowlarr', false, responseTime, 0, error instanceof Error ? error.message : 'Unknown error');
       console.error(`❌ Error searching via Prowlarr:`, error);
       return [];
@@ -226,6 +228,7 @@ export async function indexManagerSearch(ctx: SearchContext): Promise<any[]> {
       return results;
     } catch (error) {
       const responseTime = Date.now() - startTime;
+      recordOrchestrationFailure();
       trackQuery('NZBHydra', false, responseTime, 0, error instanceof Error ? error.message : 'Unknown error');
       console.error(`❌ Error searching via NZBHydra:`, error);
       return [];
@@ -720,6 +723,7 @@ export async function easynewsSearch(ctx: SearchContext): Promise<any[]> {
     return results;
   } catch (error) {
     const responseTime = Date.now() - easynewsStartTime;
+    recordOrchestrationFailure();
     trackQuery('EasyNews', false, responseTime, 0, error instanceof Error ? error.message : 'Unknown error');
     console.error('❌ EasyNews search failed:', error);
     return [];

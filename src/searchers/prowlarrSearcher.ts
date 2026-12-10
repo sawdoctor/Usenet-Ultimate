@@ -19,6 +19,7 @@
  */
 
 import axios from 'axios';
+import { recordTransport, recordPaginationUncertain } from '../routes/searchTransportEvidence.js';
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
@@ -712,6 +713,7 @@ export class ProwlarrSearcher {
       });
 
       if (!Array.isArray(response.data)) {
+        recordTransport('aggregate','failed');
         slog(`   ⚠️  Non-array response: ${typeof response.data === 'string' ? response.data.substring(0, 200) : typeof response.data}`);
         return [];
       }
@@ -726,11 +728,13 @@ export class ProwlarrSearcher {
         indexerName: item.indexer || 'Unknown',
       }));
 
+      recordTransport('aggregate',results.length ? 'nonempty' : 'empty');
       slog(`   📥 Returned ${results.length} results`);
 
       // Pagination: fetch additional pages if enabled
       const paginationEnabled = paginationOverride?.enabled ?? this.getGlobalPagination();
       const extraPages = paginationOverride?.additionalPages ?? this.getGlobalAdditionalPages();
+      if (results.length >= 100) recordPaginationUncertain();
       if (paginationEnabled && results.length >= 100) {
         for (let page = 2; page <= extraPages + 1; page++) {
           const offset = (page - 1) * 100;
@@ -743,7 +747,9 @@ export class ProwlarrSearcher {
               headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
               timeout: this.getTimeoutMs(),
             });
-            if (!Array.isArray(pageResp.data) || pageResp.data.length === 0) break;
+            if (!Array.isArray(pageResp.data)) { recordTransport('aggregate','failed'); break; }
+            recordTransport('aggregate',pageResp.data.length ? 'nonempty' : 'empty');
+            if (pageResp.data.length === 0) break;
             const pageResults = pageResp.data.map((item: ProwlarrSearchResult) => ({
               title: item.title || '',
               link: item.downloadUrl || '',
@@ -757,6 +763,7 @@ export class ProwlarrSearcher {
             slog(`   📄 Page ${page}: +${pageResults.length} (total so far: ${results.length})`);
             if (pageResp.data.length < 100) break; // Last page
           } catch (pageError: any) {
+            recordTransport('aggregate','failed');
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  Prowlarr pagination page ${page} timed out after ${this.timeoutSeconds}s`);
@@ -774,6 +781,7 @@ export class ProwlarrSearcher {
         this.timedOut = true;
         slog(`⏱️  Prowlarr request timed out after ${this.timeoutSeconds}s`);
       }
+      recordTransport('aggregate','failed');
       console.error(`❌ Prowlarr aggregate search error:`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
@@ -814,6 +822,7 @@ export class ProwlarrSearcher {
 
       // Check for Newznab error responses (e.g. <error code="..." description="..."/>)
       if (rawData.includes('<error')) {
+        recordTransport('perIndexer','failed');
         const errorMatch = rawData.match(/<error\s+code="(\d+)"\s+description="([^"]+)"/);
         if (errorMatch) {
           console.error(`   ⚠️  Newznab error: code=${errorMatch[1]} "${errorMatch[2]}"`);
@@ -823,7 +832,9 @@ export class ProwlarrSearcher {
         return [];
       }
 
-      const { results, total } = await parseNewznabXmlWithMeta(rawData);
+      const { results, total, validFeed } = await parseNewznabXmlWithMeta(rawData);
+      recordTransport('perIndexer',validFeed ? (results.length ? 'nonempty' : 'empty') : 'failed');
+      if (!validFeed || total === undefined || results.length < total) recordPaginationUncertain();
       const methodLabel = method ? `[${method}] ` : '';
       slog(`   📥 ${methodLabel}${indexerName} returned ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
@@ -842,11 +853,13 @@ export class ProwlarrSearcher {
               timeout: this.getTimeoutMs(),
             });
             const pageData = await parseNewznabXmlWithMeta(typeof pageResp.data === 'string' ? pageResp.data : '');
+            recordTransport('perIndexer',pageData.validFeed ? (pageData.results.length ? 'nonempty' : 'empty') : 'failed');
             if (pageData.results.length === 0) break;
             results.push(...pageData.results);
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
+            recordTransport('perIndexer','failed');
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  Prowlarr pagination page ${page} timed out after ${this.timeoutSeconds}s (${indexerName})`);
@@ -863,6 +876,7 @@ export class ProwlarrSearcher {
       if (error.code === 'ECONNABORTED') {
         slog(`⏱️  Prowlarr request for ${indexerName} timed out after ${this.timeoutSeconds}s`);
       }
+      recordTransport('perIndexer','failed');
       console.error(`❌ Prowlarr newznab search error (${indexerName}):`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
