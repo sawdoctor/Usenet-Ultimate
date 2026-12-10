@@ -21,6 +21,7 @@
  */
 
 import { Router, type Request, type Response } from 'express';
+import { SearchEvidenceStore, identityKey, type SearchIdentity, type PipelineCounts } from './searchEvidence.js';
 import { config } from '../config/index.js';
 import { resolveTitle } from '../addon/titleResolver.js';
 import { indexManagerSearch, easynewsSearch, type SearchContext } from '../addon/searchOrchestrator.js';
@@ -328,7 +329,9 @@ function lookupGrabIdentity(url: string): { title: string; indexer: string | nul
   return { title: hit.title, indexer: hit.indexer };
 }
 
-const searchCache = new Map<string, { at: number; results: any[] }>();
+type SearchSnapshot = { at: number; results: any[]; evidence: PipelineCounts };
+const searchCache = new Map<string, SearchSnapshot>();
+const searchEvidence = new SearchEvidenceStore();
 const SEARCH_CACHE_MS = 10 * 60 * 1000;
 
 /**
@@ -463,10 +466,10 @@ async function pipelineSearch(
   tvdbId: string | undefined,
   season: number | undefined,
   episode: number | undefined,
-): Promise<any[]> {
+): Promise<SearchSnapshot> {
   const cacheKey = `${type}|${imdbId}|${tvdbId ?? ''}|${season ?? ''}|${episode ?? ''}`;
   const hit = searchCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) return hit.results;
+  if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) return hit;
   const tvdbIdFromRequest = tvdbId ? parseInt(tvdbId, 10) : undefined;
   const titleInfo = await resolveTitle(type, imdbId, season, episode, tvdbIdFromRequest);
 
@@ -543,9 +546,14 @@ async function pipelineSearch(
   for (const r of healthyResults) {
     if (r?.link) rememberGrabIdentity(r.link, r.title || '', r.indexer || r.indexerName || null);
   }
-  searchCache.set(cacheKey, { at: Date.now(), results: healthyResults });
+  const at = Date.now();
+  const snapshot: SearchSnapshot = { at, results: healthyResults, evidence: {
+    observedAtMs: at, raw: allRaw.length, preFiltered: preFiltered.length,
+    clientFiltered: finalResults.length, afterDeadCache: healthyResults.length,
+  } };
+  searchCache.set(cacheKey, snapshot);
   if (searchCache.size > 500) searchCache.clear();
-  return healthyResults;
+  return snapshot;
 }
 
 /** Map a grabbed NZB URL back to its title + indexer via the search cache. */
@@ -750,8 +758,9 @@ export function createNewznabRoutes(): Router {
           return xml(res, itemsXml([], baseUrl, manifestKey));
         }
 
-        const results = await pipelineSearch('series', imdbId, tvdbId, season, episode);
-        const items = mapPipelineResults(results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode });
+        const snapshot = await pipelineSearch('series', imdbId, tvdbId, season, episode);
+        const items = mapPipelineResults(snapshot.results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode });
+        searchEvidence.remember(manifestKey, { type:'series', imdbId:imdbId || undefined, tvdbId, season, episode }, snapshot.evidence, items.length, MAX_RESULTS);
         return xml(res, itemsXml(items, baseUrl, manifestKey));
       }
 
@@ -765,8 +774,9 @@ export function createNewznabRoutes(): Router {
           return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
         }
 
-        const results = await pipelineSearch('movie', imdbId, undefined, undefined, undefined);
-        const items = mapPipelineResults(results, 'movie', { imdbId });
+        const snapshot = await pipelineSearch('movie', imdbId, undefined, undefined, undefined);
+        const items = mapPipelineResults(snapshot.results, 'movie', { imdbId });
+        searchEvidence.remember(manifestKey, { type:'movie', imdbId }, snapshot.evidence, items.length, MAX_RESULTS);
         return xml(res, itemsXml(items, baseUrl, manifestKey));
       }
 
@@ -791,6 +801,17 @@ export function createNewznabRoutes(): Router {
         const items = await prowlarrRecent(cats);
         const { page, offset } = pageItems(items, req);
         return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
+      }
+
+      if (t === 'uu-search-evidence') {
+        const kind=String(req.query.kind ?? '');
+        const imdb=String(req.query.imdbid ?? '').trim();
+        const tvdb=String(req.query.tvdbid ?? '').trim();
+        if (kind !== 'movie' && kind !== 'series') return errorXml(res, 202, 'Exact media kind required');
+        const id: SearchIdentity = { type:kind, imdbId:imdb ? (imdb.startsWith('tt') ? imdb : 'tt'+imdb) : undefined,
+          tvdbId:tvdb || undefined, season:intParam(req.query.season), episode:intParam(req.query.ep) };
+        if (!identityKey(id)) return errorXml(res, 202, 'Exact movie or episode identity required');
+        return res.setHeader('Cache-Control','no-store').status(200).json(searchEvidence.inspect(manifestKey,id));
       }
 
       if (t === 'uu-reputation') {
