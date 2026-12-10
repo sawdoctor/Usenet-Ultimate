@@ -35,6 +35,34 @@
 
 ---
 
+## What's New in v1.9.2
+
+This community-contributed maintenance release improves episode matching,
+optional stream display and startup reliability.
+
+- **Episode matching** ([#6](https://github.com/sawdoctor/Usenet-Ultimate/pull/6),
+  thanks @shnaps): rejects explicitly mismatched single-episode SxxExx results
+  in shared search preprocessing, including Newznab. Multi-episode ranges,
+  season packs, supported absolute numbering and anime exceptions are retained.
+  Addresses [issue #5](https://github.com/sawdoctor/Usenet-Ultimate/issues/5).
+- **File Name display** ([#9](https://github.com/sawdoctor/Usenet-Ultimate/pull/9),
+  thanks @mxttbennett): adds an optional raw release-name element, disabled by
+  default. Existing configurations receive a migration.
+- **Startup reliability** ([#10](https://github.com/sawdoctor/Usenet-Ultimate/pull/10),
+  thanks @mxttbennett): starts user-agent version refresh on server startup
+  rather than module import, avoiding unnecessary test-time network activity.
+
+The v1.9.2 beta passed integrated automated tests, live OptiPlex startup,
+configuration migration, a normal Sonarr search and direct checks against
+the deployed episode-matching function. The original EasyNews/Stremio
+reproduction has not been repeated end to end. Existing v1.9.1 diagnostics
+remain in place.
+
+See [v1.9.2 release](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.2)
+for publication status.
+
+---
+
 ## What's New in v1.9.1
 
 Version 1.9.1 introduces passive Newznab search diagnostics for integrations
