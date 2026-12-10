@@ -35,6 +35,45 @@
 
 ---
 
+## What's New in v1.9.1
+
+Version 1.9.1 introduces passive Newznab search diagnostics for integrations
+such as Flora Media Guardian. It distinguishes observed search failures from
+empty responses without changing normal release ranking, filtering or
+selected-grab verification.
+
+### Search diagnostics
+
+- Reports counts at each search stage: raw results, pre-filtered results,
+  client-profile filtering, known-dead filtering and results returned to the
+  Newznab client.
+- Distinguishes empty, nonempty and failed Prowlarr aggregate and per-indexer
+  requests, with conservative pagination uncertainty indicators.
+- Records observed orchestration failures without exposing raw search results,
+  credentials or download links.
+- Provides an authenticated, manifest-scoped inspection endpoint
+  (`t=uu-search-evidence`) for previously observed exact movie or episode
+  searches. Evidence expires ten minutes after the original search.
+- Inspection does not initiate another indexer search, download an NZB or
+  perform additional provider health checks.
+
+These diagnostics are not proof of complete indexer coverage, release rarity
+or playable alternatives. Aggregate responses cannot confirm that every
+indexer succeeded, and transport counters count requests/pages, not unique
+indexers. Incomplete or unverified availability remains unknown.
+
+### Validation and installation
+
+The beta was tested on a live OptiPlex with Sonarr: normal interactive searches
+worked, and the inspection endpoint reported both an empty per-indexer response
+and a failed request separately. Automated tests and native AMD64/ARM64 builds
+passed for the stable release.
+
+Docker image: `ghcr.io/sawdoctor/usenet-ultimate:v1.9.1` (also published as
+`latest`). See the [v1.9.1 release](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.1).
+
+---
+
 ## What's New in v1.9.0
 
 Version 1.9.0 adds local NNTP provider-performance analytics built from the
