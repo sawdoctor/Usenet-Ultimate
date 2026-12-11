@@ -203,7 +203,7 @@ function grabCooldownResult(target: string): NzbFetchResult {
 
 // Read only a bounded diagnostic prefix from an error response. Do not retain
 // the body or any signed URL in cooldown state or client-facing errors.
-async function errorPrefix(response: Response): Promise<string> {
+async function errorPrefix(response: Awaited<ReturnType<typeof fetch>>): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return '';
   const chunks: Buffer[] = [];
