@@ -4,9 +4,9 @@
 set -eu
 image="${1:?usage: offline-beta-smoke.sh IMAGE}"
 name="uu-offline-smoke-$$"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 docker image inspect "$image" >/dev/null
 docker run -d --pull=never --network none --name "$name" --memory 768m --pids-limit 128 "$image" >/dev/null
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" = none
 test "$(docker inspect -f '{{len .Mounts}}' "$name")" = 0
 test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$name")" = 0
