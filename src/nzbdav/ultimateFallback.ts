@@ -22,7 +22,8 @@ import { fallbackHealthState } from './fallbackHealthState.js';
 import { NntpConnectionPool } from '../health/nntpConnection.js';
 import type { HealthCheckResult } from '../health/types.js';
 import { isDeadNzbByUrl, getCacheKey, setReadyCacheEntry, setDeadNzbEntry, addDeadNzbByUrl, saveCacheToDisk } from './streamCache.js';
-import { submitNzb, waitForJobCompletion, cancelJob, prefetchNzb } from './nzbdavApi.js';
+import { submitNzb, waitForJobCompletion, cancelJob, prefetchNzbPayload } from './nzbdavApi.js';
+import { HeldNzbBudget, type HeldNzb } from './heldNzbBudget.js';
 import { checkNzbLibrary, checkLibraryVideoPath, waitForVideoFile } from './videoDiscovery.js';
 import { encodeWebdavPath, nzbdavError } from './utils.js';
 import { selectTimeoutMs, formatTimeoutSeconds, type TimeoutSet } from './timeoutDefaults.js';
@@ -40,6 +41,7 @@ interface CandidateState {
   grabStatus: 'pending' | 'grabbing' | 'done' | 'failed';
   healthPromise?: Promise<{ cs: CandidateState; result: HealthCheckResult }>;
   grabPromise?: Promise<{ cs: CandidateState; ok: boolean }>;
+  heldNzb?: HeldNzb;
   nzbdavStatus: 'idle' | 'submitted' | 'completed' | 'failed' | 'skipped';
   nzoId?: string;
   cancelled?: boolean;
@@ -74,6 +76,7 @@ interface UltimateFallbackOptions {
 // ── Active session tracking ─────────────────────────────────────────
 
 const activeSessions = new Map<string, AbortController>();
+const heldNzbBudget = new HeldNzbBudget();
 
 // UF-vetted backup metadata for in-session serving (no TTL coupling with fallback groups).
 export interface UfBackupStream {
@@ -318,6 +321,9 @@ export async function ultimateFallbackFromCandidates(
   const healthCheckEnabled = globalConfig.ultimateFallback?.healthCheckEnabled !== false;
   const hasProviders = healthCheckEnabled && providers.length > 0;
   const pool = hasProviders ? new NntpConnectionPool() : undefined;
+  const activePool: CandidateState[] = [];
+  let sessionFinished = false;
+  const releaseHeld = (cs: CandidateState) => { cs.heldNzb?.release(); cs.heldNzb = undefined; };
   if (!healthCheckEnabled) {
     console.log(`${tag} 🏥 Health checking disabled — submitting candidates direct to nzbdav`);
   }
@@ -474,7 +480,6 @@ export async function ultimateFallbackFromCandidates(
 
     // ── Stage 2: Stream processing pipeline ─────────────────────
     const poolSize = Math.min(options.candidateCount, allCandidates.length);
-    const activePool: CandidateState[] = [];
     let nextCandidateIdx = 0;
     let primaryAttempts = 0;
     let capLogged = false;
@@ -540,12 +545,19 @@ export async function ultimateFallbackFromCandidates(
 
     const startGrab = (cs: CandidateState) => {
       cs.grabStatus = 'grabbing';
-      cs.grabPromise = prefetchNzb(cs.candidate.nzbUrl, `${tag} [grab #${cs.poolIndex + 1}] `, true, cs.candidate.title, cs.candidate.indexerName, cs.candidate.searchExitIp)
-        .then(ok => { cs.grabStatus = ok ? 'done' : 'failed'; return { cs, ok }; })
+      cs.grabPromise = prefetchNzbPayload(cs.candidate.nzbUrl, `${tag} [grab #${cs.poolIndex + 1}] `, true, cs.candidate.title, cs.candidate.indexerName, cs.candidate.searchExitIp)
+        .then(xml => {
+          if (!sessionFinished && !controller.signal.aborted && xml) cs.heldNzb = heldNzbBudget.hold(xml);
+          const ok = cs.heldNzb !== undefined;
+          cs.grabStatus = ok ? 'done' : 'failed';
+          return { cs, ok };
+        })
         .catch(() => { cs.grabStatus = 'failed'; return { cs, ok: false }; });
     };
 
     const startHealthCheck = (cs: CandidateState) => {
+      const xml = cs.heldNzb?.xml;
+      if (!xml) { cs.healthStatus = 'error'; return; }
       if (!hasProviders) { cs.healthStatus = 'healthy'; return; }
       cs.healthStatus = 'checking';
       cs.healthPromise = performHealthCheck(
@@ -554,6 +566,7 @@ export async function ultimateFallbackFromCandidates(
         pool,
         cs.candidate.indexerName,
         cs.candidate.searchExitIp,
+        undefined, xml,
       ).then(result => {
         cs.healthStatus = fallbackHealthState(result);
         cs.containerType = result.containerType;
@@ -572,8 +585,10 @@ export async function ultimateFallbackFromCandidates(
         // Cancel checkpoint: before HTTP starts
         if (cs.cancelled) { cs.nzbdavStatus = 'failed'; return null; }
 
-        // Step 1: Submit NZB (uses cached XML from grab chain)
-        const nzoId = await submitNzb(cs.candidate.nzbUrl, cs.candidate.title, nzbdavConfig, contentType, undefined, logPrefix, cs.candidate.indexerName, cs.candidate.searchExitIp);
+        // Step 1: Submit the held XML. Never silently fetch if its lease is absent.
+        const xml = cs.heldNzb?.xml;
+        if (!xml) throw new Error('Fallback held NZB unavailable');
+        const nzoId = await submitNzb(cs.candidate.nzbUrl, cs.candidate.title, nzbdavConfig, contentType, undefined, logPrefix, cs.candidate.indexerName, cs.candidate.searchExitIp, xml);
         cs.nzoId = nzoId;
 
         // Cancel checkpoint: health check may have failed while submitNzb was in-flight
@@ -722,6 +737,11 @@ export async function ultimateFallbackFromCandidates(
     const skipContainerMatching = !hasProviders;
 
     while (!controller.signal.aborted) {
+      // Retire leases only after their candidate no longer needs either consumer.
+      for (const cs of activePool) {
+        if (cs.healthStatus === 'dead' || cs.healthStatus === 'error' ||
+            cs.nzbdavStatus === 'completed' || cs.nzbdavStatus === 'failed' || cs.nzbdavStatus === 'skipped') releaseHeld(cs);
+      }
       // Backup limit checks
       if (primaryResolved) {
         if (options.desiredBackups === 0 && !backupLimitReached) {
@@ -1065,6 +1085,8 @@ export async function ultimateFallbackFromCandidates(
     if (!controller.signal.aborted) console.error(`${tag} Error:`, err);
     sessionReject(err instanceof Error ? err : new Error(String(err)));
   } finally {
+    sessionFinished = true;
+    for (const cs of activePool) releaseHeld(cs);
     pool?.destroyAll();
     activeSessions.delete(sessionKey);
     // Persist end-of-pipeline state — captures final backup arrays + lastVettedUrl
