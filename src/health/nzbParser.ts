@@ -11,7 +11,7 @@ import { parseStringPromise } from 'xml2js';
 import { config } from '../config/index.js';
 import { createHash } from 'node:crypto';
 import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
-import { SelectedGrabCooldown } from '../routes/selectedGrabCooldown.js';
+import { sharedNzbCooldown as healthDownloadCooldown } from '../routes/selectedGrabCooldown.js';
 import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { proxyFetch, verifyProxyCircuit, ProxyCircuitAbortError } from '../proxy.js';
 import type { NzbFile, NzbParseResult } from './types.js';
@@ -20,7 +20,6 @@ import { cacheNzbContent, getCachedNzbContent } from './nzbContentCache.js';
 // Only coalesce identical non-proxy checks. Proxy-stamped requests must
 // retain their original verification/routing contract.
 const healthPayloadFlights = new SearchSingleFlight<string>();
-const healthDownloadCooldown = new SelectedGrabCooldown();
 
 /** Thrown when proxy IP changed between search and grab — grab must be skipped */
 export class CircuitChangedError extends Error {
