@@ -31,8 +31,13 @@ export async function parseNewznabXmlWithMeta(xmlData: string): Promise<NewznabP
   let offset: number | undefined;
   const newznabResponse = parsed.rss?.channel?.[0]?.['newznab:response']?.[0];
   if (newznabResponse?.$) {
-    total = parseInt(newznabResponse.$.total, 10) || undefined;
-    offset = parseInt(newznabResponse.$.offset, 10) || undefined;
+    const exactNonnegative = (value: unknown): number | undefined => {
+      if (typeof value !== 'string' || !/^\d+$/.test(value)) return undefined;
+      const n = Number(value);
+      return Number.isSafeInteger(n) ? n : undefined;
+    };
+    total = exactNonnegative(newznabResponse.$.total);
+    offset = exactNonnegative(newznabResponse.$.offset);
   }
 
   if (!parsed.rss?.channel?.[0]?.item) {
