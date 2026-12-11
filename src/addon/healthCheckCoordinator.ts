@@ -10,6 +10,7 @@
  */
 
 import { config } from '../config/index.js';
+import { AutoQueueGuard } from './autoQueueGuard.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { performBatchHealthChecks, type HealthCheckResult, type HealthCheckOptions } from '../health/index.js';
 import { requestContext } from '../requestContext.js';
@@ -23,6 +24,7 @@ import type { NZBDavConfig } from '../nzbdav/types.js';
 
 // Internal self-requests (auto-queue) hit localhost directly to avoid
 // cross-origin redirect errors from reverse proxies / external BASE_URL.
+const autoQueueGuard = new AutoQueueGuard();
 const SELF_URL = `http://localhost:${process.env.PORT || 1337}`;
 
 export { markLibraryHits };
@@ -501,9 +503,8 @@ export function autoQueueToNzbdav(
   // category correctly for auto-queued submits.
   const ty = toContentType(type);
 
-  const sendToNzbdav = (result: any, reason: string) => {
+  const sendToNzbdav = async (result: any, reason: string): Promise<void> => {
     try {
-      console.log(`🚀 Auto-queueing (${reason}): ${result.title}`);
       const autoManifestKey = requestContext.getStore()?.manifestKey || '';
 
       // For EasyNews NZB mode, construct the NZB proxy URL instead of using easynews:// link
@@ -534,7 +535,13 @@ export function autoQueueToNzbdav(
         } : {}),
       });
       const proxyUrl = `${SELF_URL}/${autoManifestKey}/nzbdav/stream/${encodeURIComponent(streamFilename || result.title || 'stream')}?t=${tileT}&auto=true`;
-      fetch(proxyUrl, { redirect: 'manual' }).catch(err => console.error('❌ Auto-queue failed:', err));
+      await autoQueueGuard.run(proxyUrl, async () => {
+        console.log(`🚀 Auto-queueing (${reason}): ${result.title}`);
+        const response = await fetch(proxyUrl, { redirect: 'manual', signal: AbortSignal.timeout(120_000) });
+        // The internal route may return a redirect. Do not follow it or
+        // retry an ambiguous response that may already have submitted work.
+        await response.body?.cancel();
+      });
     } catch (error) {
       console.error('❌ Auto-queue to NZBDav failed:', error);
     }
@@ -568,7 +575,7 @@ export function autoQueueToNzbdav(
       // Serialize submissions — NZBDav's database chokes on concurrent inserts
       (async () => {
         for (let i = 0; i < verified.length; i++) {
-          sendToNzbdav(verified[i], `verified ${i + 1}/${verified.length}`);
+          await sendToNzbdav(verified[i], `verified ${i + 1}/${verified.length}`);
           if (i < verified.length - 1) await new Promise(r => setTimeout(r, 250));
         }
       })();
@@ -577,7 +584,7 @@ export function autoQueueToNzbdav(
     // mode === 'top'
     const firstVerified = allResults.find(isEligible);
     if (firstVerified) {
-      sendToNzbdav(firstVerified, 'verified');
+      void sendToNzbdav(firstVerified, 'verified');
     }
   }
 }
