@@ -18,6 +18,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 import { getLatestVersions } from '../versionFetcher.js';
 import { performHealthCheck } from '../health/healthCheckPipeline.js';
+import { fallbackHealthState } from './fallbackHealthState.js';
 import { NntpConnectionPool } from '../health/nntpConnection.js';
 import type { HealthCheckResult } from '../health/types.js';
 import { isDeadNzbByUrl, getCacheKey, setReadyCacheEntry, setDeadNzbEntry, addDeadNzbByUrl, saveCacheToDisk } from './streamCache.js';
@@ -241,10 +242,6 @@ export function cancelAllUltimateFallbacks(): void {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
-
-function isHealthy(result: HealthCheckResult): boolean {
-  return result.status === 'verified' || result.status === 'verified_stored' || result.status === 'verified_archive';
-}
 
 /** Limit concurrency for a batch of async tasks. */
 async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[]> {
@@ -558,7 +555,7 @@ export async function ultimateFallbackFromCandidates(
         cs.candidate.indexerName,
         cs.candidate.searchExitIp,
       ).then(result => {
-        cs.healthStatus = isHealthy(result) ? 'healthy' : 'dead';
+        cs.healthStatus = fallbackHealthState(result);
         cs.containerType = result.containerType;
         return { cs, result };
       }).catch(err => {
@@ -860,7 +857,9 @@ export async function ultimateFallbackFromCandidates(
         } else {
           console.log(`${tag} ❌ nzbdav failed for #${activeNzbdavCs.poolIndex + 1} ${activeNzbdavCs.candidate.title}`);
         }
-        activeNzbdavCs.healthStatus = 'dead';
+        // A generic submission or transport failure is not a health verdict.
+        // Explicit downstream failures are recorded by startNzbdav itself.
+        if (activeNzbdavCs.healthStatus !== 'dead') activeNzbdavCs.healthStatus = 'error';
         pullReplacement();
         activeNzbdavCs = null;
         nzbdavPromise = null;
@@ -1008,7 +1007,7 @@ export async function ultimateFallbackFromCandidates(
       const skippedLabel = cs.containerType && requiredContainerType && cs.containerType !== requiredContainerType
         ? `skipped (${cs.containerType} ≠ ${requiredContainerType})`
         : `skipped (${cs.containerType || 'unknown'})`;
-      const status = isLibraryBackup ? 'backup (library)' : cs.duplicate ? `duplicate${dupRef}` : cs.nzbdavStatus === 'completed' ? 'backup' : cs.nzbdavStatus === 'skipped' ? skippedLabel : cs.cancelled ? 'cancelled' : cs.nzbdavStatus === 'failed' ? 'nzbdav-failed' : cs.grabFailed ? 'grab-failed' : cs.healthStatus === 'dead' ? 'dead' : 'standby';
+      const status = isLibraryBackup ? 'backup (library)' : cs.duplicate ? `duplicate${dupRef}` : cs.nzbdavStatus === 'completed' ? 'backup' : cs.nzbdavStatus === 'skipped' ? skippedLabel : cs.cancelled ? 'cancelled' : cs.nzbdavStatus === 'failed' ? 'nzbdav-failed' : cs.grabFailed ? 'grab-failed' : cs.healthStatus === 'dead' ? 'dead' : cs.healthStatus === 'error' ? 'unverified' : 'standby';
       rows.push({
         poolIndex: cs.poolIndex,
         isPrimary: false,
