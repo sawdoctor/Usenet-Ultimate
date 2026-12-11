@@ -68,3 +68,55 @@ test('aggregate page refusal marks partial coverage and prevents later dispatch'
     assert.equal(count(),2);
   });
 });
+
+
+test('identical concurrent manager searches share all pages without refreshing follower evidence',async()=>{
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve});
+  await fixture(async n=>{
+    if(n===1) {
+      await gate;
+      return {status:200,headers:{},data:Array.from({length:100},(_,i)=>({title:'fixture '+i,downloadUrl:'https://example.invalid/'+i}))};
+    }
+    return {status:200,headers:{},data:[{title:'last',downloadUrl:'https://example.invalid/last'}]};
+  },async count=>{
+    const make=()=>new ProwlarrSearcher('http://127.0.0.1:19093','fixture-key',[]);
+    const query=()=>observeTransport(()=>(make() as any).doAggregateSearch(['1'],'search','fixture',['5000'],{enabled:true,additionalPages:3}));
+    const first=query();
+    const second=query();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(count(),1);
+    release();
+    const [leader,follower]=await Promise.all([first,second]);
+    assert.equal(count(),2);
+    assert.equal(leader.result.length,101);
+    assert.equal(follower.result.length,101);
+    assert.equal(leader.transport.aggregate.nonempty,2);
+    assert.equal(follower.transport.aggregate.nonempty,0);
+    assert.equal(follower.transport.rawReuse?.coalesced,1);
+    leader.result[0].title='mutated';
+    assert.equal(follower.result[0].title,'fixture 0');
+    await query();
+    assert.equal(count(),3,'settled responses are not cached');
+  });
+});
+
+test('ID flights isolate distinct accounts, parameters and pagination policies',async()=>{
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve});
+  await fixture(async()=>{await gate;return {status:200,headers:{},data:'<rss><channel><title>Fixture</title></channel></rss>'}},async count=>{
+    const make=(key='fixture-key')=>new ProwlarrSearcher('http://127.0.0.1:19094',key,[]);
+    const query=(key:string,ep:string,pages:number)=>observeTransport(()=>(make(key) as any).doNewznabSearch('1','fixture',{t:'tvsearch',cat:'5000',tvdbid:123,season:1,ep},{enabled:true,additionalPages:pages}));
+    const jobs=[query('fixture-key','2',1),query('fixture-key','2',1),query('other-key','2',1),query('fixture-key','3',1),query('fixture-key','2',2)];
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(count(),4);
+    release();
+    const results=await Promise.all(jobs);
+    assert.equal(results[1].transport.rawReuse?.coalesced,1);
+    assert.equal(results[1].transport.perIndexer.empty,0);
+    assert.equal(results[0].transport.perIndexer.empty,1);
+    assert.equal(count(),4);
+  });
+});
