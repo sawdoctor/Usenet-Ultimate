@@ -8,7 +8,7 @@
 
 import axios, { type AxiosRequestConfig } from 'axios';
 import { IndexerCooldown, indexerAccountKey, rateLimitBackoffMs } from './indexerBackoff.js';
-import { recordOrchestrationFailure, recordTransport } from '../routes/searchTransportEvidence.js';
+import { recordOrchestrationFailure, recordPaginationUncertain, recordTransport } from '../routes/searchTransportEvidence.js';
 
 const searchCooldown = new IndexerCooldown();
 import { UsenetIndexer, NZBSearchResult, DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
@@ -220,6 +220,7 @@ export class UsenetSearcher {
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
+            recordPaginationUncertain();
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
@@ -362,6 +363,7 @@ export class UsenetSearcher {
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
+            recordPaginationUncertain();
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
@@ -683,6 +685,7 @@ export class UsenetSearcher {
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
+            recordPaginationUncertain();
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
