@@ -34,7 +34,7 @@ import { performHealthCheckFromPayload } from '../health/healthCheckPipeline.js'
 import { isDeadNzbByUrl, addDeadNzbByUrl, saveCacheToDisk } from '../nzbdav/streamCache.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { SingleFlight } from '../utils/singleFlight.js';
-import { SelectedGrabCooldown } from './selectedGrabCooldown.js';
+import { sharedNzbCooldown as selectedGrabCooldown } from './selectedGrabCooldown.js';
 import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { recordHealthCheck, recordPasswordEvidence, recordGrab, recordDeadCacheEvidence, getReputationData } from '../reputationTracker.js';
 import { trackGrab } from '../statsTracker.js';
@@ -194,7 +194,6 @@ function mapPipelineResults(
  */
 type NzbFetchResult = { buf: Buffer } | { error: string; status: number; retryAfterSeconds?: number };
 const inflightNzbFetches = new SingleFlight<string, NzbFetchResult>();
-const selectedGrabCooldown = new SelectedGrabCooldown();
 
 function grabCooldownResult(target: string): NzbFetchResult {
   const now = Date.now();
