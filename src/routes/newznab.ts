@@ -25,6 +25,7 @@ import { SearchEvidenceStore, identityKey, type SearchIdentity, type PipelineCou
 import { config, configData } from '../config/index.js';
 import { createHash } from 'node:crypto';
 import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
+import { fetchProwlarrRecent, RecentFeedUnavailable } from '../searchers/prowlarrRecent.js';
 import { resolveTitle } from '../addon/titleResolver.js';
 import { indexManagerSearch, easynewsSearch, type SearchContext } from '../addon/searchOrchestrator.js';
 import { deduplicateAndPreFilter, applyUserFilters } from '../addon/resultProcessor.js';
@@ -666,16 +667,7 @@ function findCachedResultByUrl(url: string): { title: string; indexer: string | 
 
 async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
   if (config.indexManager !== 'prowlarr' || !config.prowlarrUrl || !config.prowlarrApiKey) return [];
-  const base = String(config.prowlarrUrl).replace(/\/+$/, '');
-  const params = new URLSearchParams({ query: '', type: 'search', limit: String(RSS_LIMIT), offset: '0' });
-  for (const c of categories) params.append('categories', String(c));
-  const resp = await fetch(`${base}/api/v1/search?${params.toString()}`, {
-    headers: { 'X-Api-Key': String(config.prowlarrApiKey), Accept: 'application/json' },
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!resp.ok) throw new Error(`Prowlarr responded ${resp.status}`);
-  const data = await resp.json() as any[];
-  if (!Array.isArray(data)) return [];
+  const data = await fetchProwlarrRecent(String(config.prowlarrUrl), String(config.prowlarrApiKey), categories, RSS_LIMIT);
 
   const items: NewznabItem[] = [];
   for (const r of data) {
@@ -916,6 +908,10 @@ export function createNewznabRoutes(): Router {
 
       return errorXml(res, 202, `Unsupported function: ${t || '(none)'}`);
     } catch (err) {
+      if (err instanceof RecentFeedUnavailable) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil((err.deadline - Date.now()) / 1000))));
+        return errorXml(res, 900, 'Prowlarr recent feed temporarily unavailable', 503);
+      }
       const message = err instanceof Error ? err.message : 'Internal error';
       console.error(`❌ Newznab route error (t=${t}): ${message}`);
       return errorXml(res, 900, message, 500);
