@@ -73,9 +73,9 @@ export class RawSearchCache<T> {
     }
     this.entries.delete(key);
 
-    // Include the effective TTL in the flight identity to avoid a caller with
-    // disabled caching joining a flight that writes a settled cache entry.
-    const flight = await this.flights.run(JSON.stringify([key, ttlMs]), async () => {
+    // Cache policy is not request identity. Different TTLs still share an
+    // equivalent in-flight request. Only the initiating caller's policy writes.
+    const flight = await this.flights.run(key, async () => {
       const observed = await search();
       const completedAt = this.clock();
       const effectiveTtl = observed.results.length === 0 ? Math.min(ttlMs, 60_000) : ttlMs;
