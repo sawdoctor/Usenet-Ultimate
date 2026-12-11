@@ -19,18 +19,16 @@
  */
 
 import axios, { type AxiosRequestConfig } from 'axios';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
-import { IndexerCooldown, indexerAccountKey, rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
-import { PersistentIndexerCooldown } from '../parsers/persistentIndexerCooldown.js';
+import { managerAccount, managerUntil, noteManagerRefusal } from './prowlarrCooldown.js';
 import { recordTransport, recordPaginationUncertain, recordOrchestrationFailure, recordRawReuse } from '../routes/searchTransportEvidence.js';
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
 import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
-import { config, CONFIG_FILE } from '../config/index.js';
+import { config } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
 
 // Params for the per-indexer Newznab endpoint — typed to match Prowlarr's API spec
@@ -69,8 +67,6 @@ function validateIdResults<T extends { title: string }>(
 
 // A visible refusal conservatively pauses this manager account as a whole.
 // We cannot identify all affected upstream accounts from aggregate responses.
-const managerCooldown = new IndexerCooldown();
-let persistentManagerCooldown: PersistentIndexerCooldown | undefined;
 
 class ProwlarrSuppressed extends Error {}
 
@@ -89,20 +85,14 @@ export class ProwlarrSearcher {
   ) {}
 
   private async requestSearch(url: string, options: AxiosRequestConfig) {
-    const key = indexerAccountKey(this.url.endsWith('/') ? this.url.slice(0, -1) : this.url, this.apiKey);
-    const ledger = process.env.UU_EXPERIMENTAL_PROWLARR_PERSISTENT_COOLDOWN === '1'
-      ? (persistentManagerCooldown ??= new PersistentIndexerCooldown(
-          path.join(path.dirname(CONFIG_FILE), 'prowlarr-search-cooldown.json')))
-      : undefined;
-    if (managerCooldown.until(key) !== undefined || ledger?.until(key) !== undefined) {
+    const key = managerAccount(this.url, this.apiKey);
+    if (managerUntil(key) !== undefined) {
       this.timedOut = true;
       recordOrchestrationFailure();
       throw new ProwlarrSuppressed('Prowlarr search suppressed during manager cooldown');
     }
     const noteRefusal = (status: number | undefined, body: unknown, retryAfter: unknown) => {
-      if (rateLimitBackoffMs(status, body, retryAfter) === undefined) return false;
-      managerCooldown.note(key, status, body, retryAfter);
-      ledger?.note(key, status, body, retryAfter);
+      if (!noteManagerRefusal(key, status, body, retryAfter)) return false;
       this.timedOut = true;
       return true;
     };
