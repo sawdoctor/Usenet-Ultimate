@@ -103,3 +103,54 @@ test('missing or malformed held NZB never falls back to HTTP download', async ()
     assert.equal(calls, 0);
   } finally { globalThis.fetch = original; }
 });
+
+
+test('selected-grab route suppresses repeat failures and visible rate-limit refusals', {timeout:15000}, async () => {
+  const fetchOriginal = globalThis.fetch;
+  const logs = [console.log, console.warn, console.error] as const;
+  const a = 'https://grab-retry.invalid/nzb/one';
+  const b = 'https://grab-retry.invalid/nzb/two';
+  const c = 'https://grab-retry.invalid/nzb/three';
+  const x = 'https://grab-xml.invalid/nzb/one';
+  const y = 'https://grab-xml.invalid/nzb/two';
+  const calls: string[] = [];
+  const app = express();
+  app.use('/:manifestKey/newznab', createNewznabRoutes());
+  const server = http.createServer(app);
+  try {
+    console.log = console.warn = console.error = () => {};
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === a) return new Response('temporary failure', {status:502});
+      if (url === b) return new Response('<error code="429"/>', {status:429, headers:{'Retry-After':'3600'}});
+      if (url === x) return new Response('<error code="429" description="Retry in 2 hours"/>', {status:200});
+      throw new Error('Unexpected upstream fetch');
+    };
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address() as net.AddressInfo;
+    const manifest = 'fixture-retry-manifest';
+    const grab = (url:string) => fetchOriginal('http://127.0.0.1:' + address.port + '/' + manifest +
+      '/newznab/api?t=get&d=' + encodeURIComponent(generateNewznabReference(url, manifest)),
+      {signal:AbortSignal.timeout(10000)});
+    assert.equal((await grab(a)).status,502);
+    const retry = await grab(a);
+    assert.equal(retry.status,503);
+    assert.ok(Number(retry.headers.get('retry-after')) > 0);
+    const refusal = await grab(b);
+    assert.equal(refusal.status,503);
+    assert.ok(Number(refusal.headers.get('retry-after')) >= 3599);
+    assert.equal((await grab(c)).status,503);
+    assert.equal((await grab(x)).status,503);
+    assert.equal((await grab(y)).status,503);
+    assert.deepEqual(calls,[a,b,x]);
+    assert.equal(getCachedNzbContent(x),undefined);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    if (server.listening) {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+    [console.log, console.warn, console.error] = logs;
+  }
+});
