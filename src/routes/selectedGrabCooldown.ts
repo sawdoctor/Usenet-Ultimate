@@ -1,8 +1,8 @@
 /**
- * Selected Arr grab retry guard. No retries, timers, persistence or network.
+ * Shared NZB download retry guard. No retries, timers, persistence or network.
  * An ordinary failure pauses the exact target; a visible rate-limit refusal
  * pauses the entire requested origin conservatively (manager accounts may
- * conceal the actual upstream indexer). Does not guard other clients/hosts.
+ * conceal the actual upstream indexer). Shared within one UU process; does not coordinate other hosts.
  */
 import { createHash } from 'node:crypto';
 import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
@@ -54,3 +54,6 @@ export class SelectedGrabCooldown {
     this.deadlines.set(key, Math.max(this.deadlines.get(key) ?? 0, deadline));
   }
 }
+
+/** One origin/target refusal ledger for Arr and non-proxy Stremio consumers. */
+export const sharedNzbCooldown = new SelectedGrabCooldown();
