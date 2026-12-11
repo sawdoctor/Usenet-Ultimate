@@ -29,3 +29,17 @@ test('cached evidence retains original age and zero results do not prove scarcit
   s.remember('a',{...id,episode:3},{...counts,observedAtMs:1601},0,100,1601);
   assert.equal(s.inspect('a',id,1601).status,'not-observed');
 });
+
+
+test('mixed raw cache reuse cannot refresh or create passive availability evidence',()=>{
+  const s=new SearchEvidenceStore(2,600);
+  s.remember('a',id,counts,100,100,1001);
+  const transport={aggregate:{empty:0,nonempty:0,failed:0},perIndexer:{empty:0,nonempty:0,failed:0},
+    paginationUncertain:0,orchestrationFailures:0,
+    rawReuse:{cache:1,coalesced:0,oldestObservedAtMs:1000}};
+  s.remember('a',id,{...counts,observedAtMs:1500,transport},100,100,1501);
+  assert.equal(s.inspect('a',id,1502).observedAtMs,1000);
+  assert.equal(s.inspect('a',id,1600).status,'not-observed');
+  s.remember('b',id,{...counts,observedAtMs:1500,transport},100,100,1501);
+  assert.equal(s.inspect('b',id,1502).status,'not-observed');
+});
