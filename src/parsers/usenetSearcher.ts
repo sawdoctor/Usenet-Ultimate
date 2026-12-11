@@ -308,7 +308,7 @@ export class UsenetSearcher {
           console.error(`   ${error.message}`);
         }
       }
-      return [];
+      return { results: [], observedAtMs, complete: false, timedOut };
     }
   }
 
