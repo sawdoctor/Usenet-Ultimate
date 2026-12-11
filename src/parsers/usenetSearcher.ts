@@ -8,8 +8,9 @@
 
 import axios, { type AxiosRequestConfig } from 'axios';
 import { IndexerCooldown, indexerAccountKey, rateLimitBackoffMs } from './indexerBackoff.js';
-import { recordOrchestrationFailure, recordPaginationUncertain, recordTransport } from '../routes/searchTransportEvidence.js';
+import { recordOrchestrationFailure, recordPaginationUncertain, recordTransport, recordRawReuse } from '../routes/searchTransportEvidence.js';
 
+import { RawSearchCache, directSearchKey, type RawObservation } from './searchCache.js';
 const searchCooldown = new IndexerCooldown();
 import { UsenetIndexer, NZBSearchResult, DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { config } from '../config/index.js';
@@ -31,6 +32,8 @@ function consensusSearchIp(preIp: string | undefined, postIp: string | undefined
   }
   return undefined;
 }
+
+const rawSearchCache = new RawSearchCache<NZBSearchResult>();
 
 export class UsenetSearcher {
   public timedOut = false;
@@ -59,6 +62,7 @@ export class UsenetSearcher {
           throw new Error('Indexer rate-limit refusal; search cooldown started');
         }
       }
+      recordTransport('perIndexer', 'failed');
       throw error;
     }
     const retryAfter = response.headers?.['retry-after'];
@@ -68,6 +72,18 @@ export class UsenetSearcher {
       throw new Error('Indexer rate-limit refusal; search cooldown started');
     }
     return response;
+  }
+
+  private async parseSearchResponse(data: string) {
+    try {
+      const parsed = await parseNewznabXmlWithMeta(data);
+      recordTransport('perIndexer', parsed.validFeed !== true ? 'failed' :
+        parsed.results.length ? 'nonempty' : 'empty');
+      return parsed;
+    } catch (error) {
+      recordTransport('perIndexer', 'failed');
+      throw error;
+    }
   }
 
   // Resolved timeout in ms, or undefined when timeouts are disabled.
@@ -131,6 +147,45 @@ export class UsenetSearcher {
   }
 
   async search(query: string, category?: string, paginationOverride?: { enabled: boolean; maxPages: number }): Promise<NZBSearchResult[]> {
+    const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
+    const pagination = {
+      enabled: paginationOverride?.enabled ?? (this.indexer.pagination === true),
+      maxPages: paginationOverride?.maxPages ?? (this.indexer.maxPages ?? 3),
+    };
+    // Explicit test-only opt-in. Never reuse results through configured or
+    // environment proxies, Zyclops or manager modes. The existing path is default.
+    const environmentProxy = Object.keys(process.env).some(k =>
+      /^(http|https|all)_proxy$/i.test(k) && !!process.env[k]);
+    const eligible = process.env.UU_EXPERIMENTAL_RAW_CACHE === '1' &&
+      config.indexManager === 'newznab' && !this.indexer.zyclops?.enabled &&
+      !environmentProxy && Object.keys(getAxiosProxyConfig(this.indexer.url, this.indexer.name)).length === 0;
+    if (!eligible) return (await this.searchLive(query, category, pagination, userAgent)).results;
+    const key = directSearchKey({
+      endpoint: this.indexer.url, apiKey: this.indexer.apiKey, indexerName: this.indexer.name,
+      query, category, paginationEnabled: pagination.enabled, maxExtraPages: pagination.maxPages,
+      timeoutMs: this.getTimeoutMs(), userAgent,
+    });
+    const ttl = config.cacheEnabled && Number.isFinite(config.cacheTTL) && config.cacheTTL > 0
+      ? Math.min(600000, Math.floor(config.cacheTTL * 1000)) : 0;
+    try {
+      const delivery = await rawSearchCache.run(key, ttl,
+        () => this.searchLive(query, category, pagination, userAgent));
+      if (delivery.delivery !== 'executed') {
+        recordRawReuse(delivery.delivery, delivery.observation.observedAtMs);
+      }
+      if (delivery.observation.timedOut) this.timedOut = true;
+      return delivery.observation.results;
+    } catch {
+      recordOrchestrationFailure();
+      return { results: [], observedAtMs, complete: false, timedOut };
+    }
+  }
+
+  private async searchLive(query: string, category: string | undefined,
+    paginationOverride: { enabled: boolean; maxPages: number }, userAgent: string
+  ): Promise<RawObservation<NZBSearchResult>> {
+    let observedAtMs = Date.now();
+    let timedOut = false;
     try {
       const { url: effectiveUrl, extraParams, isZyclops } = this.getEffectiveEndpoint();
 
@@ -149,14 +204,13 @@ export class UsenetSearcher {
       slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}${isZyclops ? ' (via Zyclops, ' : ' '}${this.timeoutLabel()}${isZyclops ? ')' : ''}`);
       slog(`   Query: "${query}", Category: ${category || 'all'}`);
 
-      const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
-
       // SAFETY: Skip proxy when Zyclops is enabled, Zyclops IS the proxy.
       // Double-probe (pre/post) and stamp only on agreement; if the VPN
       // rotated during the axios call, neither IP is trustworthy and we
       // leave searchExitIp undefined so the grab fails closed instead of
       // racing the verifier into a false match. See consensusSearchIp.
       const preIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'search', this.indexer.name, true);
+      observedAtMs = Date.now();
       const response = await this.requestSearch(effectiveUrl, {
         params,
         timeout: this.getTimeoutMs(),
@@ -168,7 +222,10 @@ export class UsenetSearcher {
 
       slog(`✅ Response received (${response.status}), parsing...`);
 
-      const { results, total } = await parseNewznabXmlWithMeta(response.data);
+      const firstPage = await this.parseSearchResponse(response.data);
+      const { results, total } = firstPage;
+      let complete = firstPage.validFeed === true && firstPage.offset === 0 &&
+        total !== undefined && total >= results.length && !isZyclops && !searchExitIp;
       slog(`   📦 Found ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
       // Tag results from Zyclops as pre-verified healthy
@@ -203,8 +260,10 @@ export class UsenetSearcher {
             const pagePostIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'search', this.indexer.name);
             const pageExitIp = consensusSearchIp(pagePreIp, pagePostIp, this.indexer.name, 'search');
 
-            const pageData = await parseNewznabXmlWithMeta(pageResponse.data);
-            if (pageData.results.length === 0) break;
+            const pageData = await this.parseSearchResponse(pageResponse.data);
+            complete = complete && pageData.validFeed === true &&
+              pageData.offset === currentOffset && pageData.total === total && !pageExitIp;
+            if (pageData.results.length === 0) { complete = false; break; }
 
             // Tag paginated results from Zyclops
             if (isZyclops) {
@@ -220,9 +279,10 @@ export class UsenetSearcher {
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
+            complete = false;
             recordPaginationUncertain();
             if (pageError.code === 'ECONNABORTED') {
-              this.timedOut = true;
+              this.timedOut = true; timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
             slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
@@ -231,10 +291,13 @@ export class UsenetSearcher {
         }
       }
 
-      return results;
+      complete = complete && total === results.length &&
+        results.every(r => typeof r.link === 'string' && r.link.length > 0 && !!r.title) &&
+        new Set(results.map(r => r.link)).size === results.length;
+      return { results, observedAtMs, complete, timedOut };
     } catch (error: any) {
       if (error.code === 'ECONNABORTED') {
-        this.timedOut = true;
+        this.timedOut = true; timedOut = true;
         slog(`⏱️  ${this.indexer.name} timed out after ${this.getTimeoutSeconds()}s`);
       } else {
         console.error(`❌ Search error for ${this.indexer.name}:`);
@@ -312,7 +375,7 @@ export class UsenetSearcher {
 
       slog(`✅ Response received (${response.status}), parsing...`);
 
-      const { results, total } = await parseNewznabXmlWithMeta(response.data);
+      const { results, total } = await this.parseSearchResponse(response.data);
       slog(`   📦 Found ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
       // Tag results from Zyclops as pre-verified healthy
@@ -347,7 +410,7 @@ export class UsenetSearcher {
             const pagePostIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'movie-search', this.indexer.name);
             const pageExitIp = consensusSearchIp(pagePreIp, pagePostIp, this.indexer.name, 'movie-search');
 
-            const pageData = await parseNewznabXmlWithMeta(pageResponse.data);
+            const pageData = await this.parseSearchResponse(pageResponse.data);
             if (pageData.results.length === 0) break;
 
             if (isZyclops) {
@@ -623,7 +686,7 @@ export class UsenetSearcher {
 
         slog(`✅ Response received (${response.status}), parsing...`);
 
-        const parsed = await parseNewznabXmlWithMeta(response.data);
+        const parsed = await this.parseSearchResponse(response.data);
         results = parsed.results;
         total = parsed.total;
         slog(`   📦 Found ${results.length} results${total ? ` (total: ${total})` : ''}`);
@@ -669,7 +732,7 @@ export class UsenetSearcher {
             const pagePostIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'tv-search', this.indexer.name);
             const pageExitIp = consensusSearchIp(pagePreIp, pagePostIp, this.indexer.name, 'tv-search');
 
-            const pageData = await parseNewznabXmlWithMeta(pageResponse.data);
+            const pageData = await this.parseSearchResponse(pageResponse.data);
             if (pageData.results.length === 0) break;
 
             if (isZyclops) {
