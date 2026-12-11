@@ -21,10 +21,9 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { SearchEvidenceStore, identityKey, type SearchIdentity, type PipelineCounts } from './searchEvidence.js';
+import { SearchEvidenceStore, identityKey, type SearchIdentity } from './searchEvidence.js';
 import { config, configData } from '../config/index.js';
-import { createHash } from 'node:crypto';
-import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
+import { arrPipelineKey, ArrPipelineFlights, reusedPipeline, type SearchSnapshot } from './arrPipelineFlight.js';
 import { fetchProwlarrRecent, RecentFeedUnavailable } from '../searchers/prowlarrRecent.js';
 import { resolveTitle } from '../addon/titleResolver.js';
 import { indexManagerSearch, easynewsSearch, type SearchContext } from '../addon/searchOrchestrator.js';
@@ -384,10 +383,9 @@ function lookupGrabIdentity(url: string): { title: string; indexer: string | nul
   return { title: hit.title, indexer: hit.indexer };
 }
 
-type SearchSnapshot = { at: number; results: any[]; evidence: PipelineCounts };
 const searchCache = new Map<string, SearchSnapshot>();
 const searchEvidence = new SearchEvidenceStore();
-const pipelineFlights = new SearchSingleFlight<SearchSnapshot>();
+const pipelineFlights = new ArrPipelineFlights();
 const SEARCH_CACHE_MS = 10 * 60 * 1000;
 
 /**
@@ -527,25 +525,13 @@ async function pipelineSearch(
   // path, under the exact identity and current stored configuration.
   const share = config.indexManager === 'prowlarr' && config.proxyMode === 'disabled';
   const cacheKey = share
-    ? createHash('sha256').update(JSON.stringify(['arr-pipeline-v1',
-        type, imdbId, tvdbId ?? null, season ?? null, episode ?? null, configData])).digest('hex')
+    ? arrPipelineKey([type, imdbId, tvdbId ?? null, season ?? null, episode ?? null], configData)
     : `${type}|${imdbId}|${tvdbId ?? ''}|${season ?? ''}|${episode ?? ''}`;
   const hit = searchCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) return hit;
+  if (hit && Date.now() >= hit.at && Date.now() - hit.at < SEARCH_CACHE_MS) return share ? reusedPipeline(hit) : hit;
   if (!share) return executePipeline(cacheKey, type, imdbId, tvdbId, season, episode);
-  const delivery = await pipelineFlights.run(cacheKey, () =>
+  return pipelineFlights.run(cacheKey, () =>
     executePipeline(cacheKey, type, imdbId, tvdbId, season, episode));
-  if (delivery.delivery === 'coalesced') {
-    // Do not publish the leader's dispatch counters as a fresh observation
-    // for a follower's manifest. Preserve result age and independent copies.
-    delivery.value.evidence.transport = {
-      aggregate: {empty:0, nonempty:0, failed:0},
-      perIndexer: {empty:0, nonempty:0, failed:0},
-      paginationUncertain: 0, orchestrationFailures: 0,
-      rawReuse: {cache:0, coalesced:1, oldestObservedAtMs:delivery.value.at},
-    };
-  }
-  return delivery.value;
 }
 
 async function executePipeline(
