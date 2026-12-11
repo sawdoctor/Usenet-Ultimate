@@ -32,6 +32,8 @@ import { performHealthCheckFromPayload } from '../health/healthCheckPipeline.js'
 import { isDeadNzbByUrl, addDeadNzbByUrl, saveCacheToDisk } from '../nzbdav/streamCache.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { SingleFlight } from '../utils/singleFlight.js';
+import { SelectedGrabCooldown } from './selectedGrabCooldown.js';
+import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { recordHealthCheck, recordPasswordEvidence, recordGrab, recordDeadCacheEvidence, getReputationData } from '../reputationTracker.js';
 import { trackGrab } from '../statsTracker.js';
 import { generateNewznabReference, verifyNewznabReference } from '../auth/auth.js';
@@ -188,28 +190,75 @@ function mapPipelineResults(
  * both open a download. Coalescing makes any concurrent request await the
  * single fetch already in progress.
  */
-const inflightNzbFetches = new SingleFlight<string, { buf: Buffer } | { error: string; status: number }>();
+type NzbFetchResult = { buf: Buffer } | { error: string; status: number; retryAfterSeconds?: number };
+const inflightNzbFetches = new SingleFlight<string, NzbFetchResult>();
+const selectedGrabCooldown = new SelectedGrabCooldown();
 
-async function fetchNzbCoalesced(target: string): Promise<{ buf: Buffer } | { error: string; status: number }> {
-  return inflightNzbFetches.run(target, async (): Promise<{ buf: Buffer } | { error: string; status: number }> => {
+function grabCooldownResult(target: string): NzbFetchResult {
+  const now = Date.now();
+  const until = selectedGrabCooldown.until(target, now) ?? now + 60_000;
+  return { error: 'Selected NZB download temporarily unavailable', status: 503,
+    retryAfterSeconds: Math.max(1, Math.ceil((until - now) / 1000)) };
+}
+
+// Read only a bounded diagnostic prefix from an error response. Do not retain
+// the body or any signed URL in cooldown state or client-facing errors.
+async function errorPrefix(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (size < 8192) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = Buffer.from(value.subarray(0, 8192 - size));
+      chunks.push(bytes);
+      size += bytes.length;
+    }
+  } catch { /* the status and Retry-After header remain usable */ }
+  finally { try { await reader.cancel(); } catch { /* already closed */ } }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function fetchNzbCoalesced(target: string): Promise<NzbFetchResult> {
+  return inflightNzbFetches.run(target, async (): Promise<NzbFetchResult> => {
     try {
+      if (selectedGrabCooldown.until(target) !== undefined) return grabCooldownResult(target);
       const upstream = await fetch(target, {
         redirect: 'follow',
         signal: AbortSignal.timeout(120_000),
         headers: { Accept: 'application/x-nzb, application/xml, text/xml, */*', 'User-Agent': 'uu-newznab/1.0' },
       });
-      if (!upstream.ok) return { error: `Upstream returned ${upstream.status}`, status: 502 };
+      const retryAfter = upstream.headers.get('retry-after');
+      if (!upstream.ok) {
+        // Start a visible HTTP refusal cooldown before consuming any error body.
+        selectedGrabCooldown.failure(target, upstream.status, undefined, retryAfter, Date.now(), upstream.url);
+        const body = await errorPrefix(upstream);
+        selectedGrabCooldown.failure(target, upstream.status, body, retryAfter, Date.now(), upstream.url);
+        if (rateLimitBackoffMs(upstream.status, body, retryAfter) !== undefined) return grabCooldownResult(target);
+        return { error: `Upstream returned ${upstream.status}`, status: 502 };
+      }
       const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length === 0 || buf.length > NZB_MAX_BYTES) return { error: 'Upstream NZB empty or too large', status: 502 };
-      const head = buf.subarray(0, 512).toString('utf8').toLowerCase();
-      if (!head.includes('<nzb') && !head.includes('<?xml')) return { error: 'Upstream did not return an NZB', status: 502 };
-      // Cache before returning, so a joiner and every later retry are served
-      // from memory. Keyed on `target` — the same key the read above and
-      // nzbParser.ts use, so search, grab and retry share one entry.
-      try { cacheNzbContent(target, buf.toString('utf8')); } catch { /* noop — caching must never break a grab */ }
+      const head = buf.subarray(0, 8192).toString('utf8');
+      if (rateLimitBackoffMs(upstream.status, head, retryAfter) !== undefined) {
+        selectedGrabCooldown.failure(target, upstream.status, head, retryAfter, Date.now(), upstream.url);
+        return grabCooldownResult(target);
+      }
+      if (buf.length === 0 || buf.length > NZB_MAX_BYTES) {
+        selectedGrabCooldown.failure(target);
+        return { error: 'Upstream NZB empty or too large', status: 502 };
+      }
+      if (!/<nzb(?:\s|>)/i.test(head)) {
+        selectedGrabCooldown.failure(target);
+        return { error: 'Upstream did not return an NZB', status: 502 };
+      }
+      // Cache before returning, so a joiner and every later retry can reuse it.
+      try { cacheNzbContent(target, buf.toString('utf8')); } catch { /* cache must never break a grab */ }
       return { buf };
-    } catch (err) {
-      return { error: `NZB download failed: ${(err as Error)?.message || err}`, status: 502 };
+    } catch {
+      selectedGrabCooldown.failure(target);
+      return { error: 'NZB download failed', status: 502 };
     }
   }, () => {
     console.log(`\u{1F4E6} Newznab t=get: joining in-flight upstream fetch — no second download`);
@@ -718,7 +767,10 @@ export function createNewznabRoutes(): Router {
         }
         console.log(`\u{1F4E6} Newznab t=get: payload cache MISS — fetching upstream`);
         const fetched = await fetchNzbCoalesced(target);
-        if ('error' in fetched) return errorXml(res, 300, fetched.error, fetched.status);
+        if ('error' in fetched) {
+          if (fetched.retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(fetched.retryAfterSeconds));
+          return errorXml(res, 300, fetched.error, fetched.status);
+        }
         const buf = fetched.buf;
         // Inspect the payload we just fetched. Coalesced joiners each inspect
         // the shared buffer — parsing is local, so this costs no extra request.
