@@ -20,9 +20,11 @@
 
 import axios, { type AxiosRequestConfig } from 'axios';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
 import { IndexerCooldown, indexerAccountKey, rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { PersistentIndexerCooldown } from '../parsers/persistentIndexerCooldown.js';
-import { recordTransport, recordPaginationUncertain, recordOrchestrationFailure } from '../routes/searchTransportEvidence.js';
+import { recordTransport, recordPaginationUncertain, recordOrchestrationFailure, recordRawReuse } from '../routes/searchTransportEvidence.js';
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
@@ -72,6 +74,9 @@ let persistentManagerCooldown: PersistentIndexerCooldown | undefined;
 
 class ProwlarrSuppressed extends Error {}
 
+type ManagerResult = NZBSearchResult & { indexerName: string };
+const managerFlights = new SearchSingleFlight<{ results: ManagerResult[]; observedAtMs: number; timedOut: boolean }>();
+
 export class ProwlarrSearcher {
   private timedOut = false;
 
@@ -115,6 +120,29 @@ export class ProwlarrSearcher {
       throw new Error('Prowlarr rate-limit refusal; manager cooldown started');
     }
     return response;
+  }
+
+  /** Share only identical in-flight manager work, never settled responses. */
+  private async coalesceSearch(identity: unknown[], run: () => Promise<ManagerResult[]>): Promise<ManagerResult[]> {
+    const key = createHash('sha256').update(JSON.stringify([
+      'prowlarr-search-v1', this.url, this.apiKey, this.getTimeoutMs() ?? null, identity,
+    ])).digest('hex');
+    try {
+      const delivery = await managerFlights.run(key, async () => {
+        const observedAtMs = Date.now();
+        const results = await run();
+        return { results, observedAtMs, timedOut: this.timedOut };
+      });
+      if (delivery.delivery === 'coalesced') {
+        recordRawReuse('coalesced', delivery.value.observedAtMs);
+      }
+      if (delivery.value.timedOut) this.timedOut = true;
+      return delivery.value.results;
+    } catch {
+      this.timedOut = true;
+      recordOrchestrationFailure();
+      return [];
+    }
   }
 
   private getTimeoutMs(): number | undefined {
@@ -736,6 +764,19 @@ export class ProwlarrSearcher {
     categories: string[],
     paginationOverride?: { enabled: boolean; additionalPages: number },
   ): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
+    const pagination = {
+      enabled: paginationOverride?.enabled ?? this.getGlobalPagination(),
+      additionalPages: paginationOverride?.additionalPages ?? this.getGlobalAdditionalPages(),
+    };
+    return this.coalesceSearch(['aggregate', indexerIds, type, query, categories, pagination, userAgent],
+      () => this.doAggregateSearchLive(indexerIds, type, query, categories, pagination, userAgent));
+  }
+
+  private async doAggregateSearchLive(
+    indexerIds: string[], type: string, query: string, categories: string[],
+    paginationOverride: { enabled: boolean; additionalPages: number }, userAgent: string,
+  ): Promise<ManagerResult[]> {
     try {
       const params = new URLSearchParams();
       for (const id of indexerIds) params.append('indexerIds', id);
@@ -746,7 +787,6 @@ export class ProwlarrSearcher {
       params.set('offset', '0');
 
       const searchUrl = `${this.url}/api/v1/search?${params.toString()}`;
-      const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
       slog(`📤 Prowlarr aggregate: /api/v1/search`);
       slog(`   type=${type} query="${query}" indexerIds=[${indexerIds.join(',')}] categories=[${categories.join(',')}]`);
@@ -851,9 +891,22 @@ export class ProwlarrSearcher {
     paginationOverride?: { enabled: boolean; additionalPages: number },
     method?: string,
   ): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
+    const indexer = this.indexers.find(i => i.id === indexerId);
+    const pagination = {
+      enabled: paginationOverride?.enabled ?? (indexer?.pagination === true),
+      additionalPages: paginationOverride?.additionalPages ?? (indexer?.additionalPages ?? 3),
+    };
+    return this.coalesceSearch(['id', indexerId, indexerName, params, pagination, userAgent, method ?? null],
+      () => this.doNewznabSearchLive(indexerId, indexerName, params, pagination, method, userAgent));
+  }
+
+  private async doNewznabSearchLive(
+    indexerId: string, indexerName: string, params: NewznabParams,
+    paginationOverride: { enabled: boolean; additionalPages: number }, method: string | undefined, userAgent: string,
+  ): Promise<ManagerResult[]> {
     try {
       const searchUrl = `${this.url}/api/v1/indexer/${indexerId}/newznab`;
-      const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
       slog(`📤 Prowlarr newznab: /api/v1/indexer/${indexerId}/newznab`);
       slog(`   Params: ${JSON.stringify(params)}`);
