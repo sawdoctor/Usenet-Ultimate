@@ -87,6 +87,7 @@ test('a rate-limit XML response on a pagination request stops later searches', a
     const first = await observeTransport(() => new UsenetSearcher(indexer).search('fixture'));
     assert.equal(first.result.length, 1);
     assert.equal(first.transport.perIndexer.failed, 1);
+    assert.equal(first.transport.paginationUncertain, 1);
     assert.equal(count(), 2);
     const second = await observeTransport(() => new UsenetSearcher(indexer).search('different fixture'));
     assert.deepEqual(second.result, []);
