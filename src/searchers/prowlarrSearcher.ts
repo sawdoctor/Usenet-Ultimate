@@ -66,7 +66,7 @@ function validateIdResults<T extends { title: string }>(
 }
 
 // A visible refusal conservatively pauses this manager account as a whole.
- // We cannot identify all affected upstream accounts from aggregate responses.
+// We cannot identify all affected upstream accounts from aggregate responses.
 const managerCooldown = new IndexerCooldown();
 let persistentManagerCooldown: PersistentIndexerCooldown | undefined;
 
@@ -84,7 +84,7 @@ export class ProwlarrSearcher {
   ) {}
 
   private async requestSearch(url: string, options: AxiosRequestConfig) {
-    const key = indexerAccountKey(this.url.replace(/\\/$/, ''), this.apiKey);
+    const key = indexerAccountKey(this.url.endsWith('/') ? this.url.slice(0, -1) : this.url, this.apiKey);
     const ledger = process.env.UU_EXPERIMENTAL_PROWLARR_PERSISTENT_COOLDOWN === '1'
       ? (persistentManagerCooldown ??= new PersistentIndexerCooldown(
           path.join(path.dirname(CONFIG_FILE), 'prowlarr-search-cooldown.json')))
