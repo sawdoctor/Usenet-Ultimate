@@ -44,6 +44,9 @@ export class SearchEvidenceStore {
     return manifest && identity ? createHash('sha256').update(manifest).update('\0').update(identity).digest('hex') : undefined;
   }
   remember(manifest: string,id: SearchIdentity,counts: PipelineCounts,returned: number,cap: number,now=Date.now()) {
+    // Mixed live and reused raw results cannot be labelled a fresh availability observation.
+    // Keep an earlier valid observation at its original timestamp, if there is one.
+    if (counts.transport?.rawReuse) return;
     const key=this.key(manifest,id);
     if (!key || counts.observedAtMs>now || now-counts.observedAtMs>=this.ttlMs) return;
     const prior=this.rows.get(key);
