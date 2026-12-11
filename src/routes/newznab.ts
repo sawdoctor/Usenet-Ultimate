@@ -26,8 +26,9 @@ import { config } from '../config/index.js';
 import { resolveTitle } from '../addon/titleResolver.js';
 import { indexManagerSearch, easynewsSearch, type SearchContext } from '../addon/searchOrchestrator.js';
 import { deduplicateAndPreFilter, applyUserFilters } from '../addon/resultProcessor.js';
-import { performHealthCheck, getCachedNzbContent, cacheNzbContent, getNzbCacheStats, type HealthCheckResult } from '../health/index.js';
+import { getCachedNzbContent, cacheNzbContent, getNzbCacheStats, type HealthCheckResult } from '../health/index.js';
 import { parseNzbXml, classifyNzbFiles } from '../health/nzbParser.js';
+import { performHealthCheckFromPayload } from '../health/healthCheckPipeline.js';
 import { isDeadNzbByUrl, addDeadNzbByUrl, saveCacheToDisk } from '../nzbdav/streamCache.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { SingleFlight } from '../utils/singleFlight.js';
@@ -381,6 +382,7 @@ function hasFreshVerdict(url: string): boolean {
 
 async function verifySelectedGrab(
   target: string,
+  nzbXml: string,
   providers: any[],
   identity: { title: string; indexer: string | null } | null,
 ): Promise<HealthCheckResult> {
@@ -398,19 +400,16 @@ async function verifySelectedGrab(
   }
 
   const hc = (config as any).healthChecks;
-  const ua = (config as any).userAgents?.nzbDownload || getLatestVersions().chrome;
   return inflightSelectedHealthChecks.run(target, async () => {
-    const result = await performHealthCheck(
+    const result = await performHealthCheckFromPayload(
       target,
+      nzbXml,
       providers,
-      ua,
       {
         archiveInspection: hc?.archiveInspection ?? true,
         sampleCount: hc?.sampleCount === 7 ? 7 : 3,
         segmentChecks: true,
       },
-      undefined,
-      identity?.indexer || undefined,
     );
     const blocked = result.status === 'blocked';
 
@@ -444,12 +443,13 @@ async function verifySelectedGrab(
 
 async function selectedGrabBlockReason(
   target: string,
+  nzbXml: string,
   providers: any[],
   identity: { title: string; indexer: string | null } | null,
 ): Promise<string | null> {
   if (!(config as any).healthChecks?.enabled || providers.length === 0) return null;
   try {
-    const result = await verifySelectedGrab(target, providers, identity);
+    const result = await verifySelectedGrab(target, nzbXml, providers, identity);
     if (result.status === 'blocked') return result.message;
     if (result.status === 'error') {
       console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB (${result.message})`);
@@ -705,7 +705,7 @@ export function createNewznabRoutes(): Router {
             console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${reject}`);
             return errorXml(res, 300, `Release rejected on inspection: ${reject}`, 404);
           }
-          const healthReject = await selectedGrabBlockReason(target, hcProviders, grabIdentity);
+          const healthReject = await selectedGrabBlockReason(target, cachedNzb, hcProviders, grabIdentity);
           if (healthReject) {
             console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
             return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
@@ -727,7 +727,7 @@ export function createNewznabRoutes(): Router {
           console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${rejectFresh}`);
           return errorXml(res, 300, `Release rejected on inspection: ${rejectFresh}`, 404);
         }
-        const healthReject = await selectedGrabBlockReason(target, hcProviders, grabIdentity);
+        const healthReject = await selectedGrabBlockReason(target, buf.toString('utf8'), hcProviders, grabIdentity);
         if (healthReject) {
           console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
           return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
