@@ -177,7 +177,7 @@ export class UsenetSearcher {
       return delivery.observation.results;
     } catch {
       recordOrchestrationFailure();
-      return { results: [], observedAtMs, complete: false, timedOut };
+      return [];
     }
   }
 
