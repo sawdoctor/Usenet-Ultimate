@@ -8,9 +8,19 @@
 
 import { isVideoFile, isCompressedArchive, isDiscImageFile, getVideoContainerType } from './fileClassifier.js';
 import { parseStringPromise } from 'xml2js';
+import { config } from '../config/index.js';
+import { createHash } from 'node:crypto';
+import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
+import { SelectedGrabCooldown } from '../routes/selectedGrabCooldown.js';
+import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { proxyFetch, verifyProxyCircuit, ProxyCircuitAbortError } from '../proxy.js';
 import type { NzbFile, NzbParseResult } from './types.js';
 import { cacheNzbContent, getCachedNzbContent } from './nzbContentCache.js';
+
+// Only coalesce identical non-proxy checks. Proxy-stamped requests must
+// retain their original verification/routing contract.
+const healthPayloadFlights = new SearchSingleFlight<string>();
+const healthDownloadCooldown = new SelectedGrabCooldown();
 
 /** Thrown when proxy IP changed between search and grab — grab must be skipped */
 export class CircuitChangedError extends Error {
@@ -28,35 +38,57 @@ export class CircuitChangedError extends Error {
  * IP mismatch.
  */
 export async function downloadAndParseNzb(nzbUrl: string, userAgent: string, indexerName?: string, searchExitIp?: string): Promise<NzbParseResult> {
-  // Use cached NZB XML if available (populated by prefetchNzb or a prior health check)
   let nzbXml = getCachedNzbContent(nzbUrl);
-
   if (!nzbXml) {
-    // Circuit verification: if the circuit changed since search, skip this
-    // health check entirely rather than hitting the indexer with a mismatched IP.
-    // Throws a tagged error so callers can distinguish it from real failures.
-    try {
-      await verifyProxyCircuit(nzbUrl, 'health-check', indexerName, searchExitIp);
-    } catch (err) {
-      if (err instanceof ProxyCircuitAbortError) {
-        console.warn(`🔒 [health-check] Skipping health check: ${err.message} (${new URL(nzbUrl).hostname})`);
-        throw new CircuitChangedError(err.message);
+    const share = config.proxyMode === 'disabled' && !searchExitIp;
+    const download = async () => {
+      // Recheck cache after joining the dispatch boundary.
+      const cached = getCachedNzbContent(nzbUrl);
+      if (cached) return cached;
+      if (share && healthDownloadCooldown.until(nzbUrl) !== undefined)
+        throw new Error('Health NZB download temporarily unavailable');
+      // Keep proxy verification unchanged, including circuit-abort semantics.
+      try {
+        await verifyProxyCircuit(nzbUrl, 'health-check', indexerName, searchExitIp);
+      } catch (err) {
+        if (err instanceof ProxyCircuitAbortError) {
+          console.warn(`🔒 [health-check] Skipping health check: ${err.message} (${new URL(nzbUrl).hostname})`);
+          throw new CircuitChangedError(err.message);
+        }
+        throw err;
       }
-      throw err;
+      try {
+        const response = await proxyFetch(nzbUrl, {
+          headers: { 'User-Agent': userAgent },
+          ...(share ? {signal:AbortSignal.timeout(120_000)} : {}),
+        }, indexerName);
+        const retryAfter = response.headers.get('retry-after');
+        if (share && !response.ok) healthDownloadCooldown.failure(nzbUrl,response.status,undefined,retryAfter);
+        const body = await response.text();
+        if (share && !response.ok) healthDownloadCooldown.failure(nzbUrl,response.status,body.slice(0,8192),retryAfter);
+        if (rateLimitBackoffMs(response.status,body.slice(0,8192),retryAfter) !== undefined) {
+          if (share) healthDownloadCooldown.failure(nzbUrl,response.status,body.slice(0,8192),retryAfter);
+          throw new Error('Health NZB download rate limited');
+        }
+        if (!response.ok) throw new Error(`Failed to download NZB: ${response.status}`);
+        // Validate before admitting to the payload cache. A Newznab <error>
+        // response is not an empty NZB and must never be classified as dead.
+        await parseNzbXml(body,nzbUrl);
+        cacheNzbContent(nzbUrl,body);
+        return body;
+      } catch (err) {
+        if (share) healthDownloadCooldown.failure(nzbUrl);
+        throw err;
+      }
+    };
+    if (share) {
+      const key = createHash('sha256').update(JSON.stringify([nzbUrl,userAgent,indexerName ?? null])).digest('hex');
+      nzbXml = (await healthPayloadFlights.run(key,download)).value;
+    } else {
+      nzbXml = await download();
     }
-    const response = await proxyFetch(nzbUrl, {
-      headers: { 'User-Agent': userAgent }
-    }, indexerName);
-
-    if (!response.ok) {
-      throw new Error(`Failed to download NZB: ${response.status}`);
-    }
-
-    nzbXml = await response.text();
-    // Cache raw NZB XML so other consumers can reuse it without re-downloading
-    cacheNzbContent(nzbUrl, nzbXml);
   }
-  return parseNzbXml(nzbXml, nzbUrl);
+  return parseNzbXml(nzbXml,nzbUrl);
 }
 
 /**
@@ -69,6 +101,9 @@ export async function downloadAndParseNzb(nzbUrl: string, userAgent: string, ind
  */
 export async function parseNzbXml(nzbXml: string, nzbUrl: string): Promise<NzbParseResult> {
   const parsed = await parseStringPromise(nzbXml);
+  if (!parsed || !Object.prototype.hasOwnProperty.call(parsed, 'nzb')) {
+    throw new Error('Response is not an NZB document');
+  }
 
   // Extract password from NZB <head> metadata
   let password: string | undefined;
