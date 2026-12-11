@@ -10,6 +10,7 @@ import { getCachedNzbContent, cacheNzbContent } from '../health/nzbContentCache.
 import { trackGrab } from '../statsTracker.js';
 import type { NZBDavConfig, HistorySlot } from './types.js';
 import { nzbdavError } from './utils.js';
+import { fetchDirectNzb } from './directNzbFetch.js';
 
 /**
  * Resolve the category folder based on content type
@@ -50,6 +51,10 @@ export async function submitNzb(
   let freshlyDownloaded = false;
   if (nzbContent) {
     console.log(`${logPrefix}  \u{1F4BE} Using held or cached NZB (${nzbContent.length} bytes)`);
+  } else if (globalConfig.proxyMode === 'disabled' && !searchExitIp) {
+    // Transport failure is inconclusive, not an InfiniDysk rejection.
+    nzbContent = await fetchDirectNzb(nzbUrl, globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome,
+      indexerName, remainingBudget(), title);
   } else {
     // Download NZB from indexer with timeout
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
@@ -185,6 +190,9 @@ export async function prefetchNzbPayload(nzbUrl: string, logPrefix = '', quiet =
 
   try {
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
+    if (globalConfig.proxyMode === 'disabled' && !searchExitIp) {
+      return await fetchDirectNzb(nzbUrl,downloadUserAgent,indexerName,30_000,title);
+    }
     if (!quiet) console.log(`${logPrefix}  📥 Prefetching NZB: ${nzbUrl.substring(0, 80)}...`);
     await verifyProxyCircuit(nzbUrl, 'nzb-prefetch', indexerName, searchExitIp);
 
