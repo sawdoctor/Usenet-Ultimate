@@ -6,7 +6,11 @@
  * routing, season-pack detection, and text-match filtering.
  */
 
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { IndexerCooldown, indexerAccountKey, rateLimitBackoffMs } from './indexerBackoff.js';
+import { recordOrchestrationFailure, recordTransport } from '../routes/searchTransportEvidence.js';
+
+const searchCooldown = new IndexerCooldown();
 import { UsenetIndexer, NZBSearchResult, DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { config } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
@@ -32,6 +36,39 @@ export class UsenetSearcher {
   public timedOut = false;
 
   constructor(private indexer: UsenetIndexer) {}
+
+  // Check again at each actual search/page request, not just at the top-level
+  // orchestration. Fallbacks and later pages cannot bypass a known refusal.
+  private async requestSearch(url: string, options: AxiosRequestConfig) {
+    const key = indexerAccountKey(this.indexer.url, this.indexer.apiKey);
+    if (searchCooldown.until(key) !== undefined) {
+      // Suppression is not an outbound HTTP request or evidence of an empty indexer.
+      recordOrchestrationFailure();
+      throw new Error('Indexer search suppressed during rate-limit cooldown');
+    }
+    let response;
+    try {
+      response = await axios.get(url, options);
+    } catch (error) {
+      if (axios.isAxiosError(error)) {
+        const r = error.response;
+        const retryAfter = r?.headers?.['retry-after'];
+        if (rateLimitBackoffMs(r?.status, r?.data, retryAfter) !== undefined) {
+          searchCooldown.note(key, r?.status, r?.data, retryAfter);
+          recordTransport('perIndexer', 'failed');
+          throw new Error('Indexer rate-limit refusal; search cooldown started');
+        }
+      }
+      throw error;
+    }
+    const retryAfter = response.headers?.['retry-after'];
+    if (rateLimitBackoffMs(response.status, response.data, retryAfter) !== undefined) {
+      searchCooldown.note(key, response.status, response.data, retryAfter);
+      recordTransport('perIndexer', 'failed');
+      throw new Error('Indexer rate-limit refusal; search cooldown started');
+    }
+    return response;
+  }
 
   // Resolved timeout in ms, or undefined when timeouts are disabled.
   private getTimeoutMs(): number | undefined {
@@ -120,7 +157,7 @@ export class UsenetSearcher {
       // leave searchExitIp undefined so the grab fails closed instead of
       // racing the verifier into a false match. See consensusSearchIp.
       const preIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'search', this.indexer.name, true);
-      const response = await axios.get(effectiveUrl, {
+      const response = await this.requestSearch(effectiveUrl, {
         params,
         timeout: this.getTimeoutMs(),
         headers: { 'User-Agent': userAgent },
@@ -157,7 +194,7 @@ export class UsenetSearcher {
             // Double-probe per page so a rotation during this page's axios
             // call can't stamp the wrong IP. See consensusSearchIp.
             const pagePreIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'search', this.indexer.name, true);
-            const pageResponse = await axios.get(effectiveUrl, {
+            const pageResponse = await this.requestSearch(effectiveUrl, {
               params: { ...params, offset: currentOffset },
               timeout: this.getTimeoutMs(),
               headers: { 'User-Agent': userAgent },
@@ -263,7 +300,7 @@ export class UsenetSearcher {
       // SAFETY: Skip proxy when Zyclops is enabled, Zyclops IS the proxy.
       // Double-probe (pre/post) and stamp only on agreement. See consensusSearchIp.
       const preIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'movie-search', this.indexer.name, true);
-      const response = await axios.get(effectiveUrl, {
+      const response = await this.requestSearch(effectiveUrl, {
         params,
         timeout: this.getTimeoutMs(),
         headers: { 'User-Agent': userAgent },
@@ -300,7 +337,7 @@ export class UsenetSearcher {
             // Double-probe per page so a rotation during this page's axios
             // call can't stamp the wrong IP. See consensusSearchIp.
             const pagePreIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'movie-search', this.indexer.name, true);
-            const pageResponse = await axios.get(effectiveUrl, {
+            const pageResponse = await this.requestSearch(effectiveUrl, {
               params: { ...params, offset: currentOffset },
               timeout: this.getTimeoutMs(),
               headers: { 'User-Agent': userAgent },
@@ -573,7 +610,7 @@ export class UsenetSearcher {
         // SAFETY: Skip proxy when Zyclops is enabled, Zyclops IS the proxy.
         // Double-probe (pre/post) and stamp only on agreement. See consensusSearchIp.
         const preIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'tv-search', this.indexer.name, true);
-        const response = await axios.get(effectiveUrl, {
+        const response = await this.requestSearch(effectiveUrl, {
           params,
           timeout: this.getTimeoutMs(),
           headers: { 'User-Agent': userAgent },
@@ -621,7 +658,7 @@ export class UsenetSearcher {
             // Double-probe per page so a rotation during this page's axios
             // call can't stamp the wrong IP. See consensusSearchIp.
             const pagePreIp = isZyclops ? undefined : await probeSearchExitIp(this.indexer.url, 'tv-search', this.indexer.name, true);
-            const pageResponse = await axios.get(effectiveUrl, {
+            const pageResponse = await this.requestSearch(effectiveUrl, {
               params: { ...params, offset: currentOffset },
               timeout: this.getTimeoutMs(),
               headers: { 'User-Agent': userAgent },
