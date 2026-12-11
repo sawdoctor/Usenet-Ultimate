@@ -39,15 +39,17 @@ export async function submitNzb(
   logPrefix = '',
   indexerName?: string,
   searchExitIp?: string,
+  alreadyFetchedXml?: string,
 ): Promise<string> {
   const budgetStart = Date.now();
   const remainingBudget = () => budgetMs ? Math.max(1000, budgetMs - (Date.now() - budgetStart)) : 30000;
   const indexerForLog = indexerName?.trim() || '(unknown)';
   // Check if NZB was already downloaded during health checks
-  let nzbContent = getCachedNzbContent(nzbUrl);
+  if (alreadyFetchedXml !== undefined && !alreadyFetchedXml) throw new Error('Held NZB payload unavailable');
+  let nzbContent = alreadyFetchedXml ?? getCachedNzbContent(nzbUrl);
   let freshlyDownloaded = false;
   if (nzbContent) {
-    console.log(`${logPrefix}  \u{1F4BE} Using cached NZB from health check (${nzbContent.length} bytes)`);
+    console.log(`${logPrefix}  \u{1F4BE} Using held or cached NZB (${nzbContent.length} bytes)`);
   } else {
     // Download NZB from indexer with timeout
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
@@ -176,9 +178,10 @@ export async function submitNzb(
  * `searchExitIp` carries the proxy exit IP that was live when this candidate's
  * search ran, used to gate the prefetch against an intervening IP rotation.
  */
-export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false, title?: string, indexerName?: string, searchExitIp?: string): Promise<boolean> {
+export async function prefetchNzbPayload(nzbUrl: string, logPrefix = '', quiet = false, title?: string, indexerName?: string, searchExitIp?: string): Promise<string | undefined> {
   // Already cached (from health check or earlier prefetch)
-  if (getCachedNzbContent(nzbUrl)) return true;
+  const cached = getCachedNzbContent(nzbUrl);
+  if (cached) return cached;
 
   try {
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
@@ -197,13 +200,13 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
     } catch (err) {
       clearTimeout(timeout);
       if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: ${(err as Error).message}`);
-      return false;
+      return undefined;
     }
     clearTimeout(timeout);
 
     if (!nzbResponse.ok) {
       if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: ${nzbResponse.status} ${nzbResponse.statusText}`);
-      return false;
+      return undefined;
     }
 
     const nzbContent = await nzbResponse.text();
@@ -216,9 +219,10 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
       } else {
         if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: invalid NZB content (${nzbContent.length} bytes)`);
       }
-      return false;
+      return undefined;
     }
 
+    if (Buffer.byteLength(nzbContent,'utf8') > 50 * 1024 * 1024) return undefined;
     cacheNzbContent(nzbUrl, nzbContent);
     if (!quiet) console.log(`${logPrefix}  ✅ Prefetched NZB (${nzbContent.length} bytes)`);
 
@@ -232,11 +236,15 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
       }
     }
 
-    return true;
+    return nzbContent;
   } catch (err) {
     if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch error: ${(err as Error).message}`);
-    return false;
+    return undefined;
   }
+}
+
+export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false, title?: string, indexerName?: string, searchExitIp?: string): Promise<boolean> {
+  return (await prefetchNzbPayload(nzbUrl, logPrefix, quiet, title, indexerName, searchExitIp)) !== undefined;
 }
 
 /**
