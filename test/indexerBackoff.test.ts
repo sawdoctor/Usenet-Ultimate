@@ -38,33 +38,40 @@ test('later refusals never shorten a cooldown and normal responses do not clear 
 });
 
 
-// Local-only fixtures: never use a real indexer or credential.
-import http from 'node:http';
+// Mock the actual HTTP dispatch boundary; no sockets or external network access.
+import axios from 'axios';
 import { UsenetSearcher } from '../src/parsers/usenetSearcher.js';
 import { observeTransport } from '../src/routes/searchTransportEvidence.js';
 
-async function localIndexer(
-  reply: (request: http.IncomingMessage, response: http.ServerResponse, count: number) => void,
-  check: (url: string, count: () => number) => Promise<void>,
+async function mockedIndexer(
+  reply: (count: number) => unknown,
+  check: (count: () => number) => Promise<void>,
 ) {
   let count = 0;
-  const server = http.createServer((request, response) => reply(request, response, ++count));
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+  const original = axios.get;
+  const originalLog = console.log;
+  const originalError = console.error;
+  const originalWarn = console.warn;
   try {
-    await check(`http://127.0.0.1:${address.port}/api`, () => count);
+    console.log = console.error = console.warn = () => {};
+    (axios as any).get = async () => reply(++count);
+    await check(() => count);
   } finally {
-    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    axios.get = original;
+    console.log = originalLog;
+    console.error = originalError;
+    console.warn = originalWarn;
   }
 }
 
-test('HTTP 429 prevents subsequent text and ID searches, including another instance of the same account', async () => {
-  await localIndexer((_req, res) => {
-    res.writeHead(429, { 'Retry-After': '120', 'Content-Type': 'application/xml' });
-    res.end('<error code="429" description="Request limit reached"/>');
-  }, async (url, count) => {
-    const indexer = { name: 'local-rate-test', url, apiKey: 'fixture-http', enabled: true };
+test('HTTP 429 prevents later text and ID dispatches for the same account', async () => {
+  await mockedIndexer(() => {
+    throw Object.assign(new Error('fixture refusal'), {
+      isAxiosError: true,
+      response: { status: 429, headers: { 'retry-after': '120' }, data: '<error code="429"/>' },
+    });
+  }, async count => {
+    const indexer = { name: 'local-rate-test', url: 'http://127.0.0.1:19081/api', apiKey: 'fixture-http', enabled: true };
     const first = await observeTransport(() => new UsenetSearcher(indexer).search('fixture'));
     assert.deepEqual(first.result, []);
     assert.equal(first.transport.perIndexer.failed, 1);
@@ -76,14 +83,14 @@ test('HTTP 429 prevents subsequent text and ID searches, including another insta
   });
 });
 
-test('a rate-limit XML response on a pagination request stops later searches', async () => {
-  await localIndexer((_req, res, count) => {
-    res.writeHead(200, { 'Content-Type': 'application/xml' });
-    res.end(count === 1
+test('XML refusal during pagination marks uncertainty and prevents later dispatch', async () => {
+  await mockedIndexer(count => ({
+    status: 200, headers: {},
+    data: count === 1
       ? '<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><newznab:response offset="0" total="3"/><item><title>Fixture</title><link>https://example.invalid/fixture</link></item></channel></rss>'
-      : '<error code="429" description="API limit reached. Retry in 2 minutes"/>');
-  }, async (url, count) => {
-    const indexer = { name: 'local-page-test', url, apiKey: 'fixture-page', enabled: true, pagination: true, maxPages: 3 };
+      : '<error code="429" description="API limit reached. Retry in 2 minutes"/>',
+  }), async count => {
+    const indexer = { name: 'local-page-test', url: 'http://127.0.0.1:19082/api', apiKey: 'fixture-page', enabled: true, pagination: true, maxPages: 3 };
     const first = await observeTransport(() => new UsenetSearcher(indexer).search('fixture'));
     assert.equal(first.result.length, 1);
     assert.equal(first.transport.perIndexer.failed, 1);
