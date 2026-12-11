@@ -34,6 +34,7 @@ export interface RawObservation<T> {
   observedAtMs: number;
   // Caller must verify feed and completeness. Never infer it from result count.
   complete: boolean;
+  timedOut?: boolean;
 }
 
 export interface RawDelivery<T> {
