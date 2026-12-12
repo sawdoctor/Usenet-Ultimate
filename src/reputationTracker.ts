@@ -16,12 +16,12 @@
  * Persisted to config/reputation.json alongside stats.json.
  */
 
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './config/index.js';
 import { getLatestVersions } from './versionFetcher.js';
 import { removePrivateReputationFields, writePrivateReputationFile } from './reputationPrivacy.js';
+import { readReputation } from './reputationLoad.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -81,10 +81,15 @@ let data: ReputationData = { releases: {}, groups: {}, indexers: {} };
 // Persistence (debounced — health checks can fire in bursts)
 // ---------------------------------------------------------------------------
 
+let historyAvailable = false;
+let blockedRead = false;
+let nextLoadAttempt = 0;
+
 function loadFile(): ReputationData {
   try {
-    if (fs.existsSync(REPUTATION_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(REPUTATION_FILE, 'utf-8')) as ReputationData;
+    const loaded = readReputation(REPUTATION_FILE, !blockedRead);
+    if (loaded.kind === 'loaded') {
+      const parsed = loaded.value as ReputationData;
       // One-pass repair of records written by earlier versions (missing fields)
       // or corrupted by a prior undefined++ (persisted as NaN, serialized as
       // null). aggFor/scoreAggregate normalize too, but an entry never touched
@@ -116,19 +121,36 @@ function loadFile(): ReputationData {
           console.error('Reputation: privacy migration could not persist; legacy file requires operator attention');
         }
       }
+      historyAvailable = true;
+      blockedRead = false;
       return parsed;
     }
-  } catch (err) {
-    console.error('\u{1F4C8} Reputation: error loading file');
+    historyAvailable = true;
+    return { releases: {}, groups: {}, indexers: {} };
+  } catch {
+    if (!blockedRead) console.error('Reputation: history unavailable; writes suspended until a valid file can be loaded');
+    blockedRead = true;
+    historyAvailable = false;
+    nextLoadAttempt = Date.now() + 30_000;
+    return { releases: {}, groups: {}, indexers: {} };
   }
-  return { releases: {}, groups: {}, indexers: {} };
+}
+
+function ensureHistory(): boolean {
+  if (historyAvailable) return true;
+  if (Date.now() >= nextLoadAttempt) {
+    data = loadFile();
+    if (historyAvailable) console.log('Reputation: history recovered; writes resumed');
+  }
+  return historyAvailable;
 }
 
 let saveTimer: NodeJS.Timeout | null = null;
 function scheduleSave(): void {
-  if (saveTimer) return;
+  if (!historyAvailable || saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
+    if (!historyAvailable) return;
     try {
       writePrivateReputationFile(REPUTATION_FILE, data);
     } catch (err) {
@@ -234,6 +256,7 @@ export function recordHealthCheck(
   alive: boolean,
   message?: string,
 ): void {
+  if (!ensureHistory()) return;
   const rec = getOrCreateRelease(title, indexer);
   rec.health[alive ? 'alive' : 'dead']++;
   rec.health.lastResult = alive ? 'alive' : 'dead';
@@ -262,6 +285,7 @@ export function recordPasswordEvidence(
   title: string,
   indexer: string | null,
 ): void {
+  if (!ensureHistory()) return;
   const rec = getOrCreateRelease(title, indexer);
 
   if (rec.passworded) return;
@@ -299,6 +323,7 @@ export function recordDeadCacheEvidence(
   indexer: string | null,
   nzbUrl: string,
 ): void {
+  if (!ensureHistory()) return;
   if (!title) return;
   const rec = getOrCreateRelease(title, indexer);
   if (rec.health.dead > 0 || rec.health.alive > 0) return; // already has health evidence
@@ -319,6 +344,7 @@ export function recordGrab(
   isArr: boolean,
   userAgent?: string,
 ): void {
+  if (!ensureHistory()) return;
   // No identity means no reputation record. The previous fallback minted a key
   // from the last 40 characters of the URL — a string that can never match a
   // real release title, so the record sat unmatched until it aged out as
@@ -360,6 +386,7 @@ export function recordStreamOutcome(
   success: boolean,
   message?: string,
 ): void {
+  if (!ensureHistory()) return;
   if (!title || PLACEHOLDER_TITLES.has(title)) return;
   const rec = getOrCreateRelease(title, indexer);
   if (!rec.streams) rec.streams = { succeeded: 0, failed: 0 };
@@ -590,7 +617,7 @@ let loggedProviderSet = false;
 let reconciling = false;
 
 export async function reconcileWithNzbdav(): Promise<void> {
-  if (reconciling) return;
+  if (!ensureHistory() || reconciling) return;
   const pending = Object.values(data.releases).filter(r => r.outcome.status === 'pending');
   if (pending.length === 0) return;
   reconciling = true;
@@ -710,10 +737,12 @@ function scoreAggregate(a: AggregateStats | undefined): ReputationScore {
 }
 
 export function getGroupReputation(group: string | null | undefined): ReputationScore {
+  if (!ensureHistory()) return scoreAggregate(undefined);
   return scoreAggregate(group ? data.groups[group] : undefined);
 }
 
 export function getIndexerReputation(name: string | null | undefined): ReputationScore {
+  if (!ensureHistory()) return scoreAggregate(undefined);
   return scoreAggregate(name ? data.indexers[name] : undefined);
 }
 
@@ -799,6 +828,7 @@ export function getReputationData(): {
   indexers: { [i: string]: AggregateStats & { reputation: ReputationScore } };
   recentReleases: ReleaseRecord[];
 } {
+  if (!ensureHistory()) throw new Error('Reputation history unavailable; writes suspended');
   const releases = Object.values(data.releases);
   const scored = <T extends { [k: string]: AggregateStats }>(map: T) =>
     Object.fromEntries(
