@@ -880,6 +880,9 @@ See [`.env.example`](.env.example) for a fully commented template. All runtime o
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BASE_URL` | Auto-detected | Override for stream URLs. Auto-detected from the incoming request when not set. Set this if you need a fixed URL (custom domain, Docker networking, etc.) |
+| `ADDON_ID` | `com.usenetultimate.addon` | Optional Stremio manifest ID. Set a distinct ID for each deployment you want installed simultaneously. |
+| `ADDON_NAME` | `Usenet Ultimate` | Optional Stremio manifest display name. |
+| `BINGE_GROUP` | `usenetultimate` | Optional deployment-specific autoplay group. Use a distinct value to avoid cross-deployment matching. |
 | `PORT` | `1337` | HTTP server port |
 
 #### Indexer Configuration (one-time migration)
