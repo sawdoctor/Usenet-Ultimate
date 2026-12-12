@@ -27,3 +27,16 @@ export function noteManagerRefusal(key: string, status: number | undefined, body
   ledger()?.note(key, status, body, retryAfter, now);
   return true;
 }
+
+/** Prowlarr enforces these suspensions in both its per-indexer and aggregate
+ * search endpoints. Scope only its explicit controller-generated HTTP 429
+ * error, never a generic upstream limit or an aggregate refusal.
+ * Reference: Prowlarr.Api.V1/Indexers/NewznabController.cs (CreateErrorXML).
+ */
+export function isProwlarrIndexerSuspension(status: number | undefined, body: unknown): boolean {
+  if (status !== 429 || typeof body !== 'string') return false;
+  return /^\s*(?:<\?xml[^?]*\?>\s*)?<error\s+code="429"\s+description="(?:Indexer is disabled till [^"<>]+ due to recent failures\.|User configurable Indexer Query Limit of \d+ in last \d+ hour\(s\) reached\.)"\s*\/\s*>\s*$/i.test(body);
+}
+export function prowlarrIndexerAccount(manager: string, indexerId: string): string {
+  return indexerAccountKey('prowlarr-indexer-v1:' + manager, indexerId);
+}
