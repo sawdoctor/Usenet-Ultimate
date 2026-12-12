@@ -35,7 +35,8 @@ const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 // Data model
 // ---------------------------------------------------------------------------
 
-export type OutcomeBucket = 'missing_articles' | 'repair_failed' | 'passworded' | 'other';
+import { classifyFailMessage, type OutcomeBucket } from './utils/upstreamFailure.js';
+export { classifyFailMessage, type OutcomeBucket } from './utils/upstreamFailure.js';
 
 export interface ReleaseRecord {
   title: string;
@@ -157,13 +158,6 @@ export function parseReleaseGroup(title: string): string | null {
   return null;
 }
 
-export function classifyFailMessage(msg: string | undefined): OutcomeBucket {
-  const s = (msg || '').toLowerCase();
-  if (/password|encrypt/.test(s)) return 'passworded';
-  if (/repair|par2|not enough.*blocks/.test(s)) return 'repair_failed';
-  if (/missing|article|segment|430|not found/.test(s)) return 'missing_articles';
-  return 'other';
-}
 
 /**
  * Coerce every counter to a finite number.

@@ -512,9 +512,9 @@ async function selectedGrabBlockReason(
     const result = await verifySelectedGrab(target, nzbXml, providers, identity);
     if (result.status === 'blocked') return result.message;
     if (result.status === 'error') {
-      console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB (${result.message})`);
+      console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB`);
     } else {
-      console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status} — ${result.message}`);
+      console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status}`);
     }
   } catch (err) {
     console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (details withheld)`);
@@ -785,8 +785,8 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
           }
           const healthReject = await selectedGrabBlockReason(target, cachedNzb, hcProviders, grabIdentity);
           if (healthReject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${healthReject}`);
-            return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — health check blocked`);
+            return errorXml(res, 300, 'Release rejected by health checks', 404);
           }
           recordDeliveredGrab();
           res.status(200).setHeader('Content-Type', 'application/x-nzb');
@@ -810,8 +810,8 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
         }
         const healthReject = await selectedGrabBlockReason(target, buf.toString('utf8'), hcProviders, grabIdentity);
         if (healthReject) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${healthReject}`);
-          return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — health check blocked`);
+          return errorXml(res, 300, 'Release rejected by health checks', 404);
         }
         recordDeliveredGrab();
         res.status(200)

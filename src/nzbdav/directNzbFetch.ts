@@ -12,6 +12,7 @@ import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { trackGrab } from '../statsTracker.js';
 
 const flights = new SearchSingleFlight<string>();
+class DirectNzbFailure extends Error {}
 export async function fetchDirectNzb(url: string, userAgent: string, indexerName: string | undefined,
   timeoutMs: number, title?: string): Promise<string> {
   const hit = getCachedNzbContent(url);
@@ -20,7 +21,7 @@ export async function fetchDirectNzb(url: string, userAgent: string, indexerName
   return (await flights.run(key, async () => {
     const cached = getCachedNzbContent(url);
     if (cached) return cached;
-    if (sharedNzbCooldown.until(url) !== undefined) throw new Error('NZB download temporarily unavailable');
+    if (sharedNzbCooldown.until(url) !== undefined) throw new DirectNzbFailure('NZB download temporarily unavailable');
     await verifyProxyCircuit(url,'nzb-grab',indexerName,undefined);
     try {
       const response = await proxyFetch(url,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(timeoutMs)},indexerName);
@@ -30,10 +31,10 @@ export async function fetchDirectNzb(url: string, userAgent: string, indexerName
       const prefix = body.slice(0,8192);
       if (rateLimitBackoffMs(response.status,prefix,retryAfter) !== undefined) {
         sharedNzbCooldown.failure(url,response.status,prefix,retryAfter);
-        throw new Error('NZB download rate limited');
+        throw new DirectNzbFailure('NZB download rate limited');
       }
-      if (!response.ok) throw new Error('NZB download failed');
-      if (Buffer.byteLength(body,'utf8') > 50 * 1024 * 1024) throw new Error('NZB payload too large');
+      if (!response.ok) throw new DirectNzbFailure('NZB download failed');
+      if (Buffer.byteLength(body,'utf8') > 50 * 1024 * 1024) throw new DirectNzbFailure('NZB payload too large');
       await parseNzbXml(body,url);
       cacheNzbContent(url,body);
       const tracked = indexerName?.trim() || '(unknown)';
@@ -41,7 +42,9 @@ export async function fetchDirectNzb(url: string, userAgent: string, indexerName
       return body;
     } catch (error) {
       sharedNzbCooldown.failure(url);
-      throw error;
+      // Preserve our own fixed messages, never propagate untrusted transport/parser text.
+      if (error instanceof DirectNzbFailure) throw error;
+      throw new DirectNzbFailure('NZB download failed (transport or parsing error)');
     }
   })).value;
 }

@@ -11,6 +11,7 @@ import { trackGrab } from '../statsTracker.js';
 import type { NZBDavConfig, HistorySlot } from './types.js';
 import { nzbdavError } from './utils.js';
 import { fetchDirectNzb } from './directNzbFetch.js';
+import { safeDownloadFailure } from '../utils/upstreamFailure.js';
 
 /**
  * Resolve the category folder based on content type
@@ -76,7 +77,7 @@ export async function submitNzb(
       if ((err as Error).name === 'AbortError') {
         throw nzbdavError(`NZB download timed out after ${Math.round(downloadTimeoutMs / 1000)}s for ${indexerForLog}`, true);
       }
-      throw nzbdavError(`NZB download failed for ${indexerForLog}: ${(err as Error).message}`);
+      throw nzbdavError(`NZB download failed for ${indexerForLog} (transport error)`);
     }
     clearTimeout(timeout);
 
@@ -84,7 +85,11 @@ export async function submitNzb(
       throw nzbdavError(`Failed to download NZB from ${indexerForLog}: HTTP ${nzbResponse.status}`);
     }
 
-    nzbContent = await nzbResponse.text();
+    try {
+      nzbContent = await nzbResponse.text();
+    } catch {
+      throw nzbdavError('NZB response body could not be read');
+    }
     console.log(`${logPrefix}  \u2705 NZB downloaded (${nzbContent.length} bytes)`);
     freshlyDownloaded = true;
   }
@@ -93,9 +98,7 @@ export async function submitNzb(
   if (!nzbContent.includes('<nzb') || !nzbContent.includes('</nzb>')) {
     // Check if it's an error response from the indexer
     if (nzbContent.includes('<error')) {
-      const errorMatch = nzbContent.match(/description="([^"]+)"/);
-      const errorMsg = errorMatch ? errorMatch[1] : 'Unknown indexer error';
-      throw nzbdavError(`Indexer returned error: ${errorMsg}`);
+      throw nzbdavError('Indexer returned an error response');
     }
     throw nzbdavError(`Invalid NZB content received (${nzbContent.length} bytes)`);
   }
@@ -144,30 +147,32 @@ export async function submitNzb(
     if ((err as Error).name === 'AbortError') {
       throw nzbdavError(`NZBDav submission timed out after ${Math.round(submitTimeoutMs / 1000)}s`, true);
     }
-    throw nzbdavError(`NZBDav submission failed: ${(err as Error).message}`);
+    throw nzbdavError(`NZBDav submission failed (transport error)`);
   }
   clearTimeout(submitTimeout);
 
   console.log(`${logPrefix}  \u{1F4E4} NZBDav response status: ${nzbdavResponse.status}`);
 
-  const responseText = await nzbdavResponse.text();
+  let responseText: string;
+  try { responseText = await nzbdavResponse.text(); }
+  catch { throw nzbdavError('NZBDav response body could not be read'); }
 
   if (!nzbdavResponse.ok) {
-    throw nzbdavError(`NZBDav rejected NZB: ${nzbdavResponse.status} - ${responseText}`);
+    throw nzbdavError(`NZBDav rejected NZB: HTTP ${nzbdavResponse.status}`);
   }
 
   let result: { nzo_ids?: string[]; status?: boolean; error?: string };
   try {
     result = JSON.parse(responseText);
   } catch {
-    throw nzbdavError(`NZBDav returned invalid JSON: ${responseText}`);
+    throw nzbdavError('NZBDav returned invalid JSON');
   }
 
 
   const nzoId = result.nzo_ids?.[0];
 
   if (!nzoId) {
-    throw nzbdavError(`No NZO ID returned from NZBDav. Response: ${JSON.stringify(result)}`);
+    throw nzbdavError('No NZO ID returned from NZBDav');
   }
 
   console.log(`${logPrefix}  \u2705 NZB submitted, nzo_id: ${nzoId}`);
@@ -359,7 +364,7 @@ export async function waitForJobCompletion(
           if (status === 'failed') {
             const failMessage = job.fail_message || job.failMessage || 'Unknown error';
             console.log(`${logPrefix}  \u274C Job failed (details withheld)`);
-            throw nzbdavError(`NZBDav download failed: ${failMessage}`);
+            throw nzbdavError(`NZBDav download failed: ${safeDownloadFailure(failMessage)}`);
           }
         }
       } else {
