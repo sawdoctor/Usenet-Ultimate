@@ -17,6 +17,10 @@ export const CONFIG_FILE = path.join(__dirname, '..', '..', 'config', 'config.js
 export const ZYCLOPS_DEFAULT_ENDPOINT = process.env.ZYCLOPS_ENDPOINT || 'https://zyclops.elfhosted.com';
 
 export interface ConfigData {
+  /** Optional startup-only Stremio deployment identity (PR #12). */
+  addonId?: string;
+  addonName?: string;
+  bingeGroup?: string;
   addonEnabled?: boolean;
   indexers: UsenetIndexer[];
   cacheEnabled: boolean;
