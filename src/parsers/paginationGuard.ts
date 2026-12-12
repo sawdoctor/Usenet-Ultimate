@@ -17,7 +17,7 @@ export function newPage(previous: readonly NZBSearchResult[], incoming: readonly
 export function initialPage(page: NewznabParsedResponse): boolean {
   return page.validFeed === true && page.offset === 0 &&
     Number.isSafeInteger(page.total) && page.total! >= page.results.length &&
-    newPage([],page.results);
+    (page.total === 0 ? page.results.length === 0 : newPage([],page.results));
 }
 export function nextPage(previous: readonly NZBSearchResult[], page: NewznabParsedResponse, total: number, offset: number): boolean {
   return page.validFeed === true && Number.isSafeInteger(total) &&

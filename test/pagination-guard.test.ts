@@ -16,6 +16,7 @@ function feed(offset:number,total:number,names:string[]){
 test('page admission stops on repeated or malformed pages',async()=>{
   const first=await parseNewznabXmlWithMeta(feed(0,3,['one']));
   assert.equal(initialPage(first),true);
+  assert.equal(initialPage(await parseNewznabXmlWithMeta(feed(0,0,[]))),true);
   assert.equal(initialPage(await parseNewznabXmlWithMeta(feed(0,25,[]))),false);
   assert.equal(initialPage(await parseNewznabXmlWithMeta(feed(1,25,['one']))),false);
   for(const xml of [feed(1,3,[]),feed(0,3,['two']),feed(1,4,['two']),feed(1,3,['one']),
