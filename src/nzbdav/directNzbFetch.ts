@@ -2,29 +2,37 @@
  * Uses the same refusal ledger as Arr and health checks. Exact matching
  * request policy only; never shares proxy-stamped traffic.
  */
-import { createHash } from 'node:crypto';
+import { config } from '../config/index.js';
 import { proxyFetch, verifyProxyCircuit } from '../proxy.js';
 import { getCachedNzbContent, cacheNzbContent } from '../health/nzbContentCache.js';
 import { parseNzbXml } from '../health/nzbParser.js';
-import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
+import { DirectPayloadFlights } from './directPayloadFlights.js';
 import { sharedNzbCooldown } from '../routes/selectedGrabCooldown.js';
 import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { trackGrab } from '../statsTracker.js';
 
-const flights = new SearchSingleFlight<string>();
+const flights = new DirectPayloadFlights();
+const MAX_PAYLOAD_BYTES = 50 * 1024 * 1024;
 class DirectNzbFailure extends Error {}
 export async function fetchDirectNzb(url: string, userAgent: string, indexerName: string | undefined,
   timeoutMs: number, title?: string): Promise<string> {
+  if (config.proxyMode !== 'disabled') throw new DirectNzbFailure('Direct NZB routing is no longer permitted');
   const hit = getCachedNzbContent(url);
   if (hit) return hit;
-  const key = createHash('sha256').update(JSON.stringify([url,userAgent,indexerName ?? null,timeoutMs])).digest('hex');
-  return (await flights.run(key, async () => {
+  const policy = {
+    target:url, account:JSON.stringify([indexerName ?? null]), userAgent,
+    accept:'*/*', redirectPolicy:'manual-5' as const, maxBytes:MAX_PAYLOAD_BYTES,
+    routing:'direct' as const,
+  };
+  return (await flights.run(policy, Math.min(timeoutMs,120_000), async signal => {
     const cached = getCachedNzbContent(url);
     if (cached) return cached;
     if (sharedNzbCooldown.until(url) !== undefined) throw new DirectNzbFailure('NZB download temporarily unavailable');
-    await verifyProxyCircuit(url,'nzb-grab',indexerName,undefined);
     try {
-      const response = await proxyFetch(url,{headers:{'User-Agent':userAgent},signal:AbortSignal.timeout(timeoutMs)},indexerName);
+      if (config.proxyMode !== 'disabled' || signal.aborted) throw new DirectNzbFailure('Direct NZB dispatch cancelled');
+      await verifyProxyCircuit(url,'nzb-grab',indexerName,undefined);
+      if (config.proxyMode !== 'disabled' || signal.aborted) throw new DirectNzbFailure('Direct NZB dispatch cancelled');
+      const response = await proxyFetch(url,{headers:{'User-Agent':userAgent},signal},indexerName);
       const retryAfter = response.headers.get('retry-after');
       if (!response.ok) sharedNzbCooldown.failure(url,response.status,undefined,retryAfter);
       const body = await response.text();
@@ -34,8 +42,9 @@ export async function fetchDirectNzb(url: string, userAgent: string, indexerName
         throw new DirectNzbFailure('NZB download rate limited');
       }
       if (!response.ok) throw new DirectNzbFailure('NZB download failed');
-      if (Buffer.byteLength(body,'utf8') > 50 * 1024 * 1024) throw new DirectNzbFailure('NZB payload too large');
+      if (Buffer.byteLength(body,'utf8') > MAX_PAYLOAD_BYTES) throw new DirectNzbFailure('NZB payload too large');
       await parseNzbXml(body,url);
+      if (signal.aborted) throw new DirectNzbFailure('Direct NZB dispatch cancelled');
       cacheNzbContent(url,body);
       const tracked = indexerName?.trim() || '(unknown)';
       if (title && tracked.toLowerCase() !== 'easynews') trackGrab(tracked,title);
@@ -46,5 +55,5 @@ export async function fetchDirectNzb(url: string, userAgent: string, indexerName
       if (error instanceof DirectNzbFailure) throw error;
       throw new DirectNzbFailure('NZB download failed (transport or parsing error)');
     }
-  })).value;
+  })).payload;
 }
