@@ -589,7 +589,7 @@ export class NzbhydraSearcher {
               this.timedOut = true;
               slog(`⏱️  NZBHydra pagination page ${page} timed out after ${this.timeoutSeconds}s`);
             } else {
-              slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+              slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             }
             break;
           }
@@ -610,9 +610,8 @@ export class NzbhydraSearcher {
       console.error(`❌ NZBHydra search error:`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
-        console.error(`   Data:`, typeof error.response.data === 'string' ? error.response.data.substring(0, 200) : '');
       } else {
-        console.error(`   ${error.message}`);
+        console.error('   Transport error (details withheld)');
       }
       return [];
     }

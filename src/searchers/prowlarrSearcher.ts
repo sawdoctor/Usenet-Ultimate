@@ -803,7 +803,7 @@ export class ProwlarrSearcher {
 
       if (!Array.isArray(response.data)) {
         recordTransport('aggregate','failed');
-        slog(`   ⚠️  Non-array response: ${typeof response.data === 'string' ? response.data.substring(0, 200) : typeof response.data}`);
+        slog(`   ⚠️  Non-array response: HTTP ${response.status}, type=${typeof response.data}`);
         return [];
       }
 
@@ -858,7 +858,7 @@ export class ProwlarrSearcher {
               this.timedOut = true;
               slog(`⏱️  Prowlarr pagination page ${page} timed out after ${this.timeoutSeconds}s`);
             } else {
-              slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+              slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             }
             break;
           }
@@ -968,7 +968,7 @@ export class ProwlarrSearcher {
               this.timedOut = true;
               slog(`⏱️  Prowlarr pagination page ${page} timed out after ${this.timeoutSeconds}s (${indexerName})`);
             } else {
-              slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+              slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             }
             break;
           }

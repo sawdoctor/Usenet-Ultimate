@@ -101,8 +101,7 @@ export async function deleteFromHistory(nzoIds: string[], config: NZBDavConfig, 
   for (const id of nzoIds) params.append('value', id);
   params.set('apikey', config.apiKey);
   const url = `${baseUrl}/api?${params.toString()}`;
-  const reasonSuffix = reason ? ` (${reason})` : '';
-  const idList = nzoIds.join(', ');
+
 
   try {
     const response = await fetch(url, {
@@ -110,12 +109,12 @@ export async function deleteFromHistory(nzoIds: string[], config: NZBDavConfig, 
       signal: AbortSignal.timeout(5000),
     });
     if (response.ok) {
-      console.log(`  \u{1F5D1}️ Removed NZBDav history entries (${nzoIds.length}): ${idList}${reasonSuffix}`);
+      console.log(`  \u{1F5D1}️ Removed NZBDav history entries (${nzoIds.length})`);
       return;
     }
-    console.warn(`  ⚠️ Failed to remove NZBDav history entries [${idList}]${reasonSuffix}: ${response.status}`);
+    console.warn(`  ⚠️ Failed to remove NZBDav history entries (${nzoIds.length}): HTTP ${response.status}`);
   } catch (err) {
-    console.warn(`  ⚠️ Error removing NZBDav history entries [${idList}]${reasonSuffix}: ${(err as Error).message}`);
+    console.warn(`  ⚠️ Error removing NZBDav history entries (details withheld)`);
   }
 }
 
@@ -135,8 +134,6 @@ export async function cleanupHistoryForPath(
     if (ids.length === 0) return;
     await deleteFromHistory(ids, config, info.name);
   } catch (err) {
-    const info = extractReleaseInfo(targetPath, scope);
-    const nameLabel = info ? `"${info.name}" (cat=${info.category})` : `"${targetPath}"`;
-    console.warn(`  ⚠️ NZBDav history cleanup failed for ${nameLabel}: ${(err as Error).message}`);
+    console.warn('NZBDav history cleanup failed (details withheld)');
   }
 }

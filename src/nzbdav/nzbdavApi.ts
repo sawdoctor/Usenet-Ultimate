@@ -12,6 +12,7 @@ import type { NZBDavConfig, HistorySlot } from './types.js';
 import { nzbdavError } from './utils.js';
 import { fetchDirectNzb } from './directNzbFetch.js';
 import { safeDownloadFailure } from '../utils/upstreamFailure.js';
+import { validJobId, submittedJobId, queueStatusLabel } from './jobResponse.js';
 
 /**
  * Resolve the category folder based on content type
@@ -169,13 +170,13 @@ export async function submitNzb(
   }
 
 
-  const nzoId = result.nzo_ids?.[0];
+  const nzoId = submittedJobId(result);
 
   if (!nzoId) {
     throw nzbdavError('No NZO ID returned from NZBDav');
   }
 
-  console.log(`${logPrefix}  \u2705 NZB submitted, nzo_id: ${nzoId}`);
+  console.log(`${logPrefix}  \u2705 NZB submitted successfully`);
   return nzoId;
 }
 
@@ -263,7 +264,7 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
 export async function cancelJob(nzoId: string, config: NZBDavConfig, reason?: string): Promise<void> {
   const baseUrl = config.url.replace(/\/$/, '');
   const cancelUrl = `${baseUrl}/api?mode=queue&name=delete&value=${encodeURIComponent(nzoId)}&apikey=${config.apiKey}`;
-  const reasonSuffix = reason ? ` (${reason})` : '';
+  if (!validJobId(nzoId)) { console.warn('NZBDav cancellation skipped: invalid job identifier'); return; }
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -272,15 +273,15 @@ export async function cancelJob(nzoId: string, config: NZBDavConfig, reason?: st
         signal: AbortSignal.timeout(5000),
       });
       if (response.ok) {
-        console.log(`  🗑️ Cancelled NZBDav job: ${nzoId}${reasonSuffix}`);
+        console.log(`  🗑️ Cancelled NZBDav job`);
         return;
       }
       if (attempt === 2) {
-        console.warn(`  ⚠️ Failed to cancel NZBDav job ${nzoId}${reasonSuffix}: ${response.status}`);
+        console.warn(`  ⚠️ Failed to cancel NZBDav job: ${response.status}`);
       }
     } catch (err) {
       if (attempt === 2) {
-        console.warn(`  ⚠️ Error cancelling NZBDav job ${nzoId}${reasonSuffix}`);
+        console.warn(`  ⚠️ Error cancelling NZBDav job`);
       }
     }
     if (attempt < 2) await new Promise(r => setTimeout(r, 200));
@@ -304,6 +305,7 @@ export async function waitForJobCompletion(
   const category = resolveCategory(config, contentType);
   const userAgent = globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome;
 
+  if (!validJobId(nzoId)) throw nzbdavError('Invalid NZBDav job identifier');
   const unlimitedBudget = timeoutMs === 0;
   // Tracks cumulative time the job has been actively processing (not queued).
   // Undefined = job hasn't started processing yet.
@@ -390,7 +392,7 @@ export async function waitForJobCompletion(
             } else {
               if (shouldLog()) {
                 const remaining = unlimitedBudget ? '∞' : Math.max(0, Math.round(budgetRemaining() / 1000));
-                console.log(`${logPrefix}  \u23F3 Job status: ${qStatus} (${Math.round(processingElapsedMs / 1000)}s elapsed, ${remaining}s remaining)`);
+                console.log(`${logPrefix}  \u23F3 Job status: ${queueStatusLabel(qStatus)} (${Math.round(processingElapsedMs / 1000)}s elapsed, ${remaining}s remaining)`);
               }
             }
           }
