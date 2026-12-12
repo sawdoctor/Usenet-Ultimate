@@ -620,7 +620,7 @@ export class ProwlarrSearcher {
       if (result.status === 'fulfilled') {
         console.log(`🧪 SEASON TRACE: task ${index + 1} fulfilled with ${result.value.length} result(s)`);
       } else {
-        console.error(`🧪 SEASON TRACE: task ${index + 1} rejected:`, result.reason);
+        console.error(`🧪 SEASON TRACE: task ${index + 1} rejected (details withheld)`);
       }
     });
 
@@ -876,9 +876,8 @@ export class ProwlarrSearcher {
       console.error(`❌ Prowlarr aggregate search error:`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
-        console.error(`   Data:`, typeof error.response.data === 'string' ? error.response.data.substring(0, 200) : JSON.stringify(error.response.data).substring(0, 200));
       } else {
-        console.error(`   ${error.message}`);
+        console.error('   Transport error (details withheld)');
       }
       return [];
     }
@@ -929,9 +928,9 @@ export class ProwlarrSearcher {
         recordTransport('perIndexer','failed');
         const errorMatch = rawData.match(/<error\s+code="(\d+)"\s+description="([^"]+)"/);
         if (errorMatch) {
-          console.error(`   ⚠️  Newznab error: code=${errorMatch[1]} "${errorMatch[2]}"`);
+          console.error(`   ⚠️  Newznab error: code=${errorMatch[1]}`);
         } else {
-          console.error(`   ⚠️  Newznab error response:`, rawData.substring(0, 300));
+          console.error('   ⚠️  Newznab error response (details withheld)');
         }
         return [];
       }
@@ -986,9 +985,8 @@ export class ProwlarrSearcher {
       console.error(`❌ Prowlarr newznab search error (${indexerName}):`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
-        console.error(`   Data:`, typeof error.response.data === 'string' ? error.response.data.substring(0, 200) : JSON.stringify(error.response.data).substring(0, 200));
       } else {
-        console.error(`   ${error.message}`);
+        console.error('   Transport error (details withheld)');
       }
       return [];
     }

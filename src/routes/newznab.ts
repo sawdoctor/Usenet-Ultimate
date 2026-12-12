@@ -310,7 +310,7 @@ async function inspectSelectedNzb(
   } catch (err) {
     // A malformed payload is not grounds for refusing the grab: the download
     // client is a better judge of that than a parse failure here.
-    console.warn(`\u{1F50E} Newznab t=get: could not parse NZB for inspection (${(err as Error)?.message || err}) — serving unparsed`);
+    console.warn(`\u{1F50E} Newznab t=get: could not parse NZB for inspection (details withheld) — serving unparsed`);
     return null;
   }
 
@@ -517,7 +517,7 @@ async function selectedGrabBlockReason(
       console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status} — ${result.message}`);
     }
   } catch (err) {
-    console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (${(err as Error)?.message || err})`);
+    console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (details withheld)`);
   }
   return null;
 }
@@ -780,12 +780,12 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
           console.log(`\u{1F4E6} Newznab t=get: payload cache HIT (${cachedNzb.length} bytes) — no upstream fetch`);
           const reject = await inspectSelectedNzb(cachedNzb, target, grabIdentity);
           if (reject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${reject}`);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${reject}`);
             return errorXml(res, 300, `Release rejected on inspection: ${reject}`, 404);
           }
           const healthReject = await selectedGrabBlockReason(target, cachedNzb, hcProviders, grabIdentity);
           if (healthReject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${healthReject}`);
             return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
           }
           recordDeliveredGrab();
@@ -805,12 +805,12 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
         // the shared buffer — parsing is local, so this costs no extra request.
         const rejectFresh = await inspectSelectedNzb(buf.toString('utf8'), target, grabIdentity);
         if (rejectFresh) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${rejectFresh}`);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${rejectFresh}`);
           return errorXml(res, 300, `Release rejected on inspection: ${rejectFresh}`, 404);
         }
         const healthReject = await selectedGrabBlockReason(target, buf.toString('utf8'), hcProviders, grabIdentity);
         if (healthReject) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${healthReject}`);
           return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
         }
         recordDeliveredGrab();
@@ -923,8 +923,8 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
         res.setHeader('Retry-After', String(Math.max(1, Math.ceil((err.deadline - Date.now()) / 1000))));
         return errorXml(res, 900, 'Prowlarr recent feed temporarily unavailable', 503);
       }
-      const message = err instanceof Error ? err.message : 'Internal error';
-      console.error(`❌ Newznab route error (t=${t}): ${message}`);
+      const message = 'Internal Newznab error';
+      console.error('❌ Newznab route error (details withheld)');
       return errorXml(res, 900, message, 500);
     }
   });

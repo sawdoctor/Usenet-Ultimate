@@ -58,7 +58,7 @@ export async function submitNzb(
   } else {
     // Download NZB from indexer with timeout
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
-    console.log(`${logPrefix}  \u{1F4E5} Downloading NZB from indexer: ${nzbUrl.substring(0, 80)}...`);
+    console.log(`${logPrefix}  \u{1F4E5} Downloading NZB from indexer`);
     await verifyProxyCircuit(nzbUrl, 'nzb-grab', indexerName, searchExitIp);
 
     const controller = new AbortController();
@@ -81,7 +81,7 @@ export async function submitNzb(
     clearTimeout(timeout);
 
     if (!nzbResponse.ok) {
-      throw nzbdavError(`Failed to download NZB from ${indexerForLog}: ${nzbResponse.status} ${nzbResponse.statusText}`);
+      throw nzbdavError(`Failed to download NZB from ${indexerForLog}: HTTP ${nzbResponse.status}`);
     }
 
     nzbContent = await nzbResponse.text();
@@ -126,7 +126,6 @@ export async function submitNzb(
 
   const nzbdavUserAgent = globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome;
   console.log(`${logPrefix}  \u{1F4E4} Submitting NZB to NZBDav...`);
-  console.log(`${logPrefix}  \u{1F4E4} API URL: ${apiUrl.replace(config.apiKey, '***')}`);
 
   const submitController = new AbortController();
   const submitTimeoutMs = remainingBudget();
@@ -152,7 +151,6 @@ export async function submitNzb(
   console.log(`${logPrefix}  \u{1F4E4} NZBDav response status: ${nzbdavResponse.status}`);
 
   const responseText = await nzbdavResponse.text();
-  if (!nzbdavResponse.ok) console.log(`${logPrefix}  \u{1F4E4} NZBDav response body: ${responseText.substring(0, 500)}`);
 
   if (!nzbdavResponse.ok) {
     throw nzbdavError(`NZBDav rejected NZB: ${nzbdavResponse.status} - ${responseText}`);
@@ -165,7 +163,6 @@ export async function submitNzb(
     throw nzbdavError(`NZBDav returned invalid JSON: ${responseText}`);
   }
 
-  console.log(`${logPrefix}  \u{1F4E4} Parsed response:`, JSON.stringify(result));
 
   const nzoId = result.nzo_ids?.[0];
 
@@ -193,7 +190,7 @@ export async function prefetchNzbPayload(nzbUrl: string, logPrefix = '', quiet =
     if (globalConfig.proxyMode === 'disabled' && !searchExitIp) {
       return await fetchDirectNzb(nzbUrl,downloadUserAgent,indexerName,30_000,title);
     }
-    if (!quiet) console.log(`${logPrefix}  📥 Prefetching NZB: ${nzbUrl.substring(0, 80)}...`);
+    if (!quiet) console.log(`${logPrefix}  📥 Prefetching NZB`);
     await verifyProxyCircuit(nzbUrl, 'nzb-prefetch', indexerName, searchExitIp);
 
     const controller = new AbortController();
@@ -207,13 +204,13 @@ export async function prefetchNzbPayload(nzbUrl: string, logPrefix = '', quiet =
       }, indexerName);
     } catch (err) {
       clearTimeout(timeout);
-      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: ${(err as Error).message}`);
+      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed (transport error)`);
       return undefined;
     }
     clearTimeout(timeout);
 
     if (!nzbResponse.ok) {
-      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: ${nzbResponse.status} ${nzbResponse.statusText}`);
+      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: HTTP ${nzbResponse.status}`);
       return undefined;
     }
 
@@ -222,8 +219,7 @@ export async function prefetchNzbPayload(nzbUrl: string, logPrefix = '', quiet =
     // Validate NZB XML
     if (!nzbContent.includes('<nzb') || !nzbContent.includes('</nzb>')) {
       if (nzbContent.includes('<error')) {
-        const errorMatch = nzbContent.match(/description="([^"]+)"/);
-        if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: indexer error — ${errorMatch ? errorMatch[1] : 'unknown'}`);
+        if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: indexer error`);
       } else {
         if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: invalid NZB content (${nzbContent.length} bytes)`);
       }
@@ -246,7 +242,7 @@ export async function prefetchNzbPayload(nzbUrl: string, logPrefix = '', quiet =
 
     return nzbContent;
   } catch (err) {
-    if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch error: ${(err as Error).message}`);
+    if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch error (details withheld)`);
     return undefined;
   }
 }
@@ -279,7 +275,7 @@ export async function cancelJob(nzoId: string, config: NZBDavConfig, reason?: st
       }
     } catch (err) {
       if (attempt === 2) {
-        console.warn(`  ⚠️ Error cancelling NZBDav job ${nzoId}${reasonSuffix}: ${(err as Error).message}`);
+        console.warn(`  ⚠️ Error cancelling NZBDav job ${nzoId}${reasonSuffix}`);
       }
     }
     if (attempt < 2) await new Promise(r => setTimeout(r, 200));
@@ -362,7 +358,7 @@ export async function waitForJobCompletion(
 
           if (status === 'failed') {
             const failMessage = job.fail_message || job.failMessage || 'Unknown error';
-            console.log(`${logPrefix}  \u274C Job failed: ${failMessage}`);
+            console.log(`${logPrefix}  \u274C Job failed (details withheld)`);
             throw nzbdavError(`NZBDav download failed: ${failMessage}`);
           }
         }
@@ -404,7 +400,7 @@ export async function waitForJobCompletion(
 
     } catch (error) {
       if ((error as any).isNzbdavFailure) throw error;
-      if (shouldLog()) console.warn(`${logPrefix}  \u26A0\uFE0F Error checking job status: ${(error as Error).message}`);
+      if (shouldLog()) console.warn(`${logPrefix}  \u26A0\uFE0F Error checking job status`);
       if (!lastProcessingTickTime) lastProcessingTickTime = Date.now();
     }
 
