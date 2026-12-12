@@ -35,6 +35,77 @@
 
 ---
 
+## What's New in v1.10.0-beta
+
+**Beta candidate validated; publication in preparation.** The stable channel
+remains unchanged. Follow [PR #15](https://github.com/sawdoctor/Usenet-Ultimate/pull/15)
+for the current release status.
+
+This beta focuses on faster interactive searches, lower unnecessary indexer
+traffic, and more reliable selected-release verification.
+
+### Faster searches and safer indexer usage
+
+- Fixed repeated Newznab movie/TV pagination. Clients now receive the correct
+  page and total instead of repeated copies of the first page; the existing
+  100-result cap and ranking remain intact.
+- Improved metadata resolution, release display and cache isolation.
+- Coalesces identical concurrent requests on supported search paths.
+- Respects rate-limit and retry instructions. Recognized Prowlarr per-indexer
+  suspensions no longer unnecessarily pause healthy sibling indexers;
+  ambiguous refusals remain conservatively manager-wide.
+- Adds per-indexer response timing diagnostics.
+
+### Reliable selected grabs and streaming
+
+- Newznab searches do not speculatively fetch candidate NZBs. Only the selected
+  release is fetched and, when enabled, checked against NNTP providers.
+- Health verification uses the already-held NZB payload, even when it cannot
+  be admitted to the cache, preventing a redundant verification download.
+- Improved duplicate-request guards, fallback payload reuse and submission
+  protection. Operational failures remain unverified rather than being
+  incorrectly classified as dead.
+
+### Optional configuration
+
+- Deployment-specific Stremio addon ID, display name and binge group;
+  existing defaults are unchanged.
+- `UU_NEWZNAB_STABLE_GUIDS=1` enables collision-resistant Newznab release IDs.
+  Existing deployments retain legacy IDs by default to avoid unplanned
+  release rediscovery. Review the
+  [GUID migration precautions](https://github.com/sawdoctor/Usenet-Ultimate/blob/95ef177e6a517842af28a4f6e67b8e9f73de5a97/docs/newznab-guid-migration.md)
+  before enabling. The legacy collision defect remains in compatibility mode.
+- Experimental raw caching and persistent Prowlarr cooldown remain opt-in.
+  No new automatic warming or speculative Arr acquisition is enabled.
+
+### Validation
+
+GitHub CI passed for the versioned candidate. Live OptiPlex tests verified
+pagination, scoped indexer cooldown, and a successful selected grab and import.
+In one live search, seven healthy indexers responded within 897 ms; UU's
+dispatch-to-response interval was approximately 1.7 seconds, not a universal
+end-to-end performance benchmark. A separate selected grab completed UU's
+sampled verification in approximately 6.1 seconds with one logged upstream
+NZB fetch and three archive samples checked.
+
+The versioned AMD64 Docker candidate also passed isolated startup and WebUI
+checks without networking, configured indexers or production mounts.
+ARM64 runtime validation has not been established for this beta.
+Protections are not a global cross-host rate budget, and UU logs cannot
+independently account for all hidden upstream requests.
+
+### Community contributions
+
+Thanks to @mxttbennett for the improvements adapted from
+[#11](https://github.com/sawdoctor/Usenet-Ultimate/pull/11) and
+[#12](https://github.com/sawdoctor/Usenet-Ultimate/pull/12).
+These are partial integrations; automatic warming, adaptive ranking and other
+deferred features are not included in this beta.
+
+See the [full candidate release notes](https://github.com/sawdoctor/Usenet-Ultimate/blob/95ef177e6a517842af28a4f6e67b8e9f73de5a97/docs/v1.10.0-beta-release-notes.md).
+
+---
+
 ## What's New in v1.9.2
 
 This community-contributed maintenance release improves episode matching,
