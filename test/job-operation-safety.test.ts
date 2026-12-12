@@ -30,7 +30,7 @@ test('invalid job identifiers cannot cause outgoing poll, cancellation or histor
       await assert.rejects(waitForJobCompletion(invalid as any,cfg,1000,10),/Invalid NZBDav job identifier/);
       await deleteFromHistory([good,invalid] as any,cfg);
       assert.equal(calls.length,0);
-      slots=[{name:'fixture',nzo_id:good},{name:'fixture',nzo_id:invalid}];
+      slots=[{name:'fixture',category:'movies',nzo_id:good},{name:'fixture',category:'movies',nzo_id:invalid}];
       await cleanupHistoryForPath('/content/movies/fixture','pack',cfg);
       assert.equal(calls.length,1);
       assert.equal(calls[0].searchParams.get('name'),null);
@@ -41,12 +41,12 @@ test('invalid job identifiers cannot cause outgoing poll, cancellation or histor
     await cancelJob(good,cfg);
     assert.deepEqual(calls[0].searchParams.getAll('value'),[good]);
     calls.length=0;
-    slots=[{name:'fixture',nzo_id:good},{name:'fixture',nzo_id:second}];
+    slots=[{name:'fixture',category:'movies',nzo_id:good},{name:'fixture',category:'movies',nzo_id:second}];
     await cleanupHistoryForPath('/content/movies/fixture','pack',cfg);
     assert.equal(calls.length,2);
     assert.deepEqual(calls[1].searchParams.getAll('value'),[good,second]);
     calls.length=0;
-    slots=[{name:'fixture',nzo_id:good,status:'Completed'}];
+    slots=[{name:'fixture',category:'movies',nzo_id:good,status:'Completed'}];
     assert.equal(await waitForJobCompletion(good,cfg,1000,10),'completed');
   } finally {globalThis.fetch=original;}
 });

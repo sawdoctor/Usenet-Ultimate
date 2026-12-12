@@ -7,8 +7,8 @@
 import { posix as pathPosix } from 'path';
 import { config as globalConfig } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
-import type { NZBDavConfig, HistorySlot } from './types.js';
-import { validJobBatch } from './jobResponse.js';
+import type { NZBDavConfig } from './types.js';
+import { validJobBatch, validJobId } from './jobResponse.js';
 
 /**
  * Extract `name` (release folder, matches the submitted `nzbname`) and
@@ -38,63 +38,50 @@ export function extractReleaseInfo(
 }
 
 /**
- * Look up history entries whose `name` matches (case-insensitive) the given
- * release name. Best-effort: returns [] on any error.
- *
- * Pulls the full history in a single request. nzbdav's GetHistoryRequest
- * defaults Limit = int.MaxValue when no `limit` param is sent, so we get
- * every entry in one response. Scoped scan first; falls back to unscoped
- * (no `category=`) once if scoped finds nothing (handles category drift /
- * uncategorized entries).
+ * Select history IDs only when the response proves both release name and exact
+ * category. The query filter alone is not proof; never widen it on an empty
+ * or malformed response. Unknown category/identity means leave history alone.
  */
 export async function findHistoryEntriesByName(
   name: string,
   category: string,
   config: NZBDavConfig,
 ): Promise<string[]> {
+  if (!name || !category) return [];
   const baseUrl = config.url.replace(/\/$/, '');
   const userAgent = globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome;
   const target = name.toLowerCase();
-  // A malformed matched slot blocks the whole batch, including scoped fallback.
-  const matchSlots = (slots: HistorySlot[]): string[] | null => {
-    if (!Array.isArray(slots) || slots.some(s => !s || typeof s.name !== 'string')) {
-      console.warn('NZBDav history cleanup skipped: invalid history response');
-      return null;
-    }
-    const ids = slots.filter(s => s.name!.toLowerCase() === target).map(s => s.nzo_id);
-    if (ids.length === 0) return [];
-    if (!validJobBatch(ids)) {
-      console.warn('NZBDav history cleanup skipped: invalid job identifier in batch');
-      return null;
+  const url = `${baseUrl}/api?mode=history&apikey=${config.apiKey}&output=json&category=${encodeURIComponent(category)}`;
+  const invalid = (): string[] => {
+    console.warn('NZBDav history cleanup skipped: invalid or ambiguous history response');
+    return [];
+  };
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': userAgent },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return invalid();
+    const data: unknown = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return invalid();
+    const response = data as { status?: unknown; error?: unknown; history?: { slots?: unknown } };
+    if ((response.status !== undefined && response.status !== true) ||
+        (response.error !== undefined && response.error !== null && response.error !== '' && response.error !== false) ||
+        !Array.isArray(response.history?.slots)) return invalid();
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const slot of response.history.slots) {
+      if (!slot || typeof slot !== 'object' || Array.isArray(slot) ||
+          typeof slot.name !== 'string' || !slot.name ||
+          typeof slot.category !== 'string' ||
+          !validJobId(slot.nzo_id) || seen.has(slot.nzo_id)) return invalid();
+      seen.add(slot.nzo_id);
+      if (slot.name.toLowerCase() === target && slot.category === category) ids.push(slot.nzo_id);
     }
     return ids;
-  };
-
-  const fetchAll = async (withCategory: boolean): Promise<HistorySlot[] | null> => {
-    const url = `${baseUrl}/api?mode=history&apikey=${config.apiKey}&output=json`
-      + (withCategory ? `&category=${encodeURIComponent(category)}` : '');
-    try {
-      const res = await fetch(url, {
-        headers: { 'User-Agent': userAgent },
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) return null;
-      const data = await res.json() as { history?: { slots?: HistorySlot[] } };
-      return data.history?.slots || [];
-    } catch {
-      return null;
-    }
-  };
-
-  const scoped = await fetchAll(true);
-  if (scoped === null) return [];
-  const found = matchSlots(scoped);
-  if (found === null) return [];
-  if (found.length > 0) return found;
-
-  const unscoped = await fetchAll(false);
-  if (unscoped === null) return [];
-  return matchSlots(unscoped) ?? [];
+  } catch {
+    return invalid();
+  }
 }
 
 /**

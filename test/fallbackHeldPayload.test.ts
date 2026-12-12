@@ -39,6 +39,7 @@ test('fallback prefetch, actual sampled health and submission reuse held XML eve
       }
     });
   });
+  const jobId='019ba000-1234-7abc-8def-0123456789ab';
   const url='https://fallback-payload.invalid/one';
   const payload='<nzb><file subject="fixture.mkv"><segments>'+[1,2,3].map(n=>'<segment bytes="100" number="'+n+'">fixture-'+n+'@invalid</segment>').join('')+'</segments></file></nzb>';
   const config={url:'http://fixture-nzbdav.invalid',apiKey:'fixture',webdavUrl:'http://fixture-nzbdav.invalid',webdavUser:'',webdavPassword:'',moviesCategory:'movies',tvCategory:'tv',scanUncategorized:false};
@@ -53,7 +54,7 @@ test('fallback prefetch, actual sampled health and submission reuse held XML eve
       assert.equal(target.searchParams.get('mode'),'addfile');
       assert.equal(init?.method,'POST');submissions++;
       assert.equal(await ((init?.body as FormData).get('nzbFile') as Blob).text(),payload);
-      return new Response(JSON.stringify({nzo_ids:['fixture-job']}),{status:200});
+      return new Response(JSON.stringify({nzo_ids:[jobId]}),{status:200});
     };
     const xml=await prefetchNzbPayload(url,'',true);
     assert.equal(xml,payload);
@@ -63,7 +64,7 @@ test('fallback prefetch, actual sampled health and submission reuse held XML eve
     const health=await performHealthCheckFromPayload(url,held.xml!,[{id:'fixture',name:'fixture',host:'127.0.0.1',port,useTLS:false,username:'',password:'',enabled:true,type:'pool'}],{archiveInspection:false,sampleCount:3,segmentChecks:true});
     assert.equal(health.status,'verified');
     assert.equal(stats,3);
-    assert.equal(await submitNzb(url,'fixture',config,'movie',undefined,'',undefined,undefined,held.xml),'fixture-job');
+    assert.equal(await submitNzb(url,'fixture',config,'movie',undefined,'',undefined,undefined,held.xml),jobId);
     held.release();
     await assert.rejects(submitNzb(url,'fixture',config,'movie',undefined,'',undefined,undefined,''),/Held NZB payload unavailable/);
     assert.equal(downloads,1);
