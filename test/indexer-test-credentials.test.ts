@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
+import { format } from 'node:util';
 import express from 'express';
 import { createIndexerRoutes } from '../src/routes/indexers.js';
 
@@ -11,7 +12,7 @@ test('manual indexer tests never emit request credentials in console or dashboar
   const originalWarn = console.warn;
   const originalError = console.error;
   const output: string[] = [];
-  const capture = (...args: unknown[]) => { output.push(args.map(String).join(' ')); };
+  const capture = (...args: unknown[]) => { output.push(format(...args)); };
   console.log = capture;
   console.warn = capture;
   console.error = capture;
