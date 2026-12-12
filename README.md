@@ -37,9 +37,15 @@
 
 ## What's New in v1.10.0-beta
 
-**Beta candidate validated; publication in preparation.** The stable channel
-remains unchanged. Follow [PR #15](https://github.com/sawdoctor/Usenet-Ultimate/pull/15)
-for the current release status.
+**Available now as a prerelease:** [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta). The stable v1.9.2 release and `latest` image remain unchanged.
+
+To test the beta, back up your configuration and change only the image in your existing Docker Compose service:
+
+```yaml
+image: ghcr.io/sawdoctor/usenet-ultimate:v1.10.0-beta
+```
+
+Available for `linux/amd64` and `linux/arm64`. Keep your stable image available for rollback and review the optional configuration notes below before enabling new experimental settings. See [PR #15](https://github.com/sawdoctor/Usenet-Ultimate/pull/15) for integration history.
 
 This beta focuses on faster interactive searches, lower unnecessary indexer
 traffic, and more reliable selected-release verification.
@@ -88,9 +94,7 @@ end-to-end performance benchmark. A separate selected grab completed UU's
 sampled verification in approximately 6.1 seconds with one logged upstream
 NZB fetch and three archive samples checked.
 
-The versioned AMD64 Docker candidate also passed isolated startup and WebUI
-checks without networking, configured indexers or production mounts.
-ARM64 runtime validation has not been established for this beta.
+Both native AMD64 and ARM64 builds passed automated tests and isolated Docker startup, version and WebUI checks without networking, configured indexers or production mounts. The [publication workflow](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/48999417033) verified both architectures in the published manifest. Live ARM64 integration remains untested.
 Protections are not a global cross-host rate budget, and UU logs cannot
 independently account for all hidden upstream requests.
 
