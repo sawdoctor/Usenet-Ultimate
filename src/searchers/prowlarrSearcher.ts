@@ -26,6 +26,7 @@ import { recordTransport, recordPaginationUncertain, recordOrchestrationFailure,
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
+import { initialPage, nextPage, newPage } from '../parsers/paginationGuard.js';
 import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
 import { config } from '../config/index.js';
@@ -824,7 +825,7 @@ export class ProwlarrSearcher {
       const paginationEnabled = paginationOverride?.enabled ?? this.getGlobalPagination();
       const extraPages = paginationOverride?.additionalPages ?? this.getGlobalAdditionalPages();
       if (results.length >= 100) recordPaginationUncertain();
-      if (paginationEnabled && results.length >= 100) {
+      if (paginationEnabled && results.length >= 100 && newPage([],results)) {
         for (let page = 2; page <= extraPages + 1; page++) {
           const offset = (page - 1) * 100;
           slog(`   📄 Fetching page ${page} (offset ${offset})...`);
@@ -848,6 +849,7 @@ export class ProwlarrSearcher {
               attributes: {},
               indexerName: item.indexer || 'Unknown',
             }));
+            if (!newPage(results,pageResults)) { recordPaginationUncertain(); break; }
             results.push(...pageResults);
             slog(`   📄 Page ${page}: +${pageResults.length} (total so far: ${results.length})`);
             if (pageResp.data.length < 100) break; // Last page
@@ -935,9 +937,10 @@ export class ProwlarrSearcher {
         return [];
       }
 
-      const { results, total, validFeed } = await parseNewznabXmlWithMeta(rawData);
+      const firstPage = await parseNewznabXmlWithMeta(rawData);
+      const { results, total, validFeed } = firstPage;
       recordTransport('perIndexer',validFeed ? (results.length ? 'nonempty' : 'empty') : 'failed');
-      if (!validFeed || total === undefined || results.length < total) recordPaginationUncertain();
+      if (!initialPage(firstPage) || total !== results.length) recordPaginationUncertain();
       const methodLabel = method ? `[${method}] ` : '';
       slog(`   📥 ${methodLabel}${indexerName} returned ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
@@ -945,7 +948,7 @@ export class ProwlarrSearcher {
       const indexer = this.indexers.find(i => i.id === indexerId);
       const paginationEnabled = paginationOverride?.enabled ?? (indexer?.pagination === true);
       const extraPages = paginationOverride?.additionalPages ?? (indexer?.additionalPages ?? 3);
-      if (paginationEnabled && total && results.length < total) {
+      if (paginationEnabled && total && results.length < total && initialPage(firstPage)) {
         let currentOffset = results.length;
         for (let page = 2; page <= extraPages + 1 && currentOffset < total; page++) {
           slog(`   📄 Fetching page ${page} (offset ${currentOffset})...`);
@@ -957,7 +960,7 @@ export class ProwlarrSearcher {
             }, indexerId);
             const pageData = await parseNewznabXmlWithMeta(typeof pageResp.data === 'string' ? pageResp.data : '');
             recordTransport('perIndexer',pageData.validFeed ? (pageData.results.length ? 'nonempty' : 'empty') : 'failed');
-            if (pageData.results.length === 0) break;
+            if (!nextPage(results,pageData,total,currentOffset)) { recordPaginationUncertain(); break; }
             results.push(...pageData.results);
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);

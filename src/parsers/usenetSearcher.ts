@@ -17,6 +17,7 @@ import { config } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { getAxiosProxyConfig, probeSearchExitIp } from '../proxy.js';
 import { parseNewznabXmlWithMeta } from './newznabClient.js';
+import { initialPage, nextPage } from './paginationGuard.js';
 import { stripDiacritics, isTextSearchMatch, tagSeasonPack, normalizeTitle, extractTitleFromRelease, runSeriesPackQueries, buildSeriesPackPaginationMaxPages, buildSeasonPackPaginationMaxPages, extractSeasonTokens } from './titleMatching.js';
 import { slog, withSubBuffer } from './searchLogger.js';
 
@@ -242,7 +243,7 @@ export class UsenetSearcher {
       // Pagination: fetch additional pages if enabled and more results available
       const paginationEnabled = paginationOverride?.enabled ?? (this.indexer.pagination === true);
       const maxExtraPages = paginationOverride?.maxPages ?? (this.indexer.maxPages ?? 3);
-      if (paginationEnabled && total && results.length < total) {
+      if (paginationEnabled && total && results.length < total && firstPage && initialPage(firstPage)) {
         let currentOffset = results.length;
 
         for (let page = 2; page <= maxExtraPages + 1 && currentOffset < total; page++) {
@@ -261,9 +262,12 @@ export class UsenetSearcher {
             const pageExitIp = consensusSearchIp(pagePreIp, pagePostIp, this.indexer.name, 'search');
 
             const pageData = await this.parseSearchResponse(pageResponse.data);
-            complete = complete && pageData.validFeed === true &&
-              pageData.offset === currentOffset && pageData.total === total && !pageExitIp;
-            if (pageData.results.length === 0) { complete = false; break; }
+            complete = complete && !pageExitIp;
+            if (!nextPage(results,pageData,total,currentOffset)) {
+              complete = false;
+              recordPaginationUncertain();
+              break;
+            }
 
             // Tag paginated results from Zyclops
             if (isZyclops) {
@@ -294,6 +298,7 @@ export class UsenetSearcher {
       complete = complete && total === results.length &&
         results.every(r => typeof r.link === 'string' && r.link.length > 0 && !!r.title) &&
         new Set(results.map(r => r.link)).size === results.length;
+      if (!complete) recordPaginationUncertain();
       return { results, observedAtMs, complete, timedOut };
     } catch (error: any) {
       if (error.code === 'ECONNABORTED') {
@@ -374,7 +379,9 @@ export class UsenetSearcher {
 
       slog(`✅ Response received (${response.status}), parsing...`);
 
-      const { results, total } = await this.parseSearchResponse(response.data);
+      const firstPage = await this.parseSearchResponse(response.data);
+      const { results, total } = firstPage;
+      if (!initialPage(firstPage) || total !== results.length) recordPaginationUncertain();
       slog(`   📦 Found ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
       // Tag results from Zyclops as pre-verified healthy
@@ -391,7 +398,7 @@ export class UsenetSearcher {
       // Pagination: fetch additional pages if enabled and more results available
       const paginationEnabled = this.indexer.pagination === true;
       const maxExtraPages = this.indexer.maxPages ?? 3;
-      if (paginationEnabled && total && results.length < total) {
+      if (paginationEnabled && total && results.length < total && firstPage && initialPage(firstPage)) {
         let currentOffset = results.length;
 
         for (let page = 2; page <= maxExtraPages + 1 && currentOffset < total; page++) {
@@ -410,7 +417,7 @@ export class UsenetSearcher {
             const pageExitIp = consensusSearchIp(pagePreIp, pagePostIp, this.indexer.name, 'movie-search');
 
             const pageData = await this.parseSearchResponse(pageResponse.data);
-            if (pageData.results.length === 0) break;
+            if (!nextPage(results,pageData,total,currentOffset)) { recordPaginationUncertain(); break; }
 
             if (isZyclops) {
               for (const result of pageData.results) {
@@ -669,6 +676,7 @@ export class UsenetSearcher {
       // through `this.search()`, which performs its own stamping for those calls.
       let results: NZBSearchResult[] = [];
       let total: number | undefined;
+      let firstPage: Awaited<ReturnType<typeof parseNewznabXmlWithMeta>> | undefined;
       let searchExitIp: string | undefined;
       try {
         // SAFETY: Skip proxy when Zyclops is enabled, Zyclops IS the proxy.
@@ -686,8 +694,10 @@ export class UsenetSearcher {
         slog(`✅ Response received (${response.status}), parsing...`);
 
         const parsed = await this.parseSearchResponse(response.data);
+        firstPage = parsed;
         results = parsed.results;
         total = parsed.total;
+        if (!initialPage(parsed) || total !== results.length) recordPaginationUncertain();
         slog(`   📦 Found ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
         // Tag results from Zyclops as pre-verified healthy
@@ -713,7 +723,7 @@ export class UsenetSearcher {
       // Pagination: fetch additional pages if enabled and more results available
       const paginationEnabled = this.indexer.pagination === true;
       const maxExtraPages = this.indexer.maxPages ?? 3;
-      if (paginationEnabled && total && results.length < total) {
+      if (paginationEnabled && total && results.length < total && firstPage && initialPage(firstPage)) {
         let currentOffset = results.length;
 
         for (let page = 2; page <= maxExtraPages + 1 && currentOffset < total; page++) {
@@ -732,7 +742,7 @@ export class UsenetSearcher {
             const pageExitIp = consensusSearchIp(pagePreIp, pagePostIp, this.indexer.name, 'tv-search');
 
             const pageData = await this.parseSearchResponse(pageResponse.data);
-            if (pageData.results.length === 0) break;
+            if (!nextPage(results,pageData,total,currentOffset)) { recordPaginationUncertain(); break; }
 
             if (isZyclops) {
               for (const result of pageData.results) {

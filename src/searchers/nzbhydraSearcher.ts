@@ -13,6 +13,8 @@ import axios from 'axios';
 import type { SyncedIndexer, NZBSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
+import { initialPage, nextPage } from '../parsers/paginationGuard.js';
+import { recordPaginationUncertain, recordTransport } from '../routes/searchTransportEvidence.js';
 import { isTextSearchMatch, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
 import { config } from '../config/index.js';
@@ -563,13 +565,16 @@ export class NzbhydraSearcher {
         headers,
       });
 
-      const { results, total } = await parseNewznabXmlWithMeta(response.data);
+      const firstPage = await parseNewznabXmlWithMeta(response.data);
+      const { results, total } = firstPage;
+      recordTransport('aggregate',firstPage.validFeed ? (results.length ? 'nonempty' : 'empty') : 'failed');
+      if (!initialPage(firstPage) || total !== results.length) recordPaginationUncertain();
       slog(`   📥 NZBHydra returned ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
       // Pagination: fetch additional pages if enabled and more results available
       const paginationEnabled = paginationOverride?.enabled ?? this.getGlobalPagination();
       const extraPages = paginationOverride?.additionalPages ?? this.getGlobalAdditionalPages();
-      if (paginationEnabled && total && results.length < total) {
+      if (paginationEnabled && total && results.length < total && initialPage(firstPage)) {
         let currentOffset = results.length;
         for (let page = 2; page <= extraPages + 1 && currentOffset < total; page++) {
           slog(`   📄 Fetching page ${page} (offset ${currentOffset})...`);
@@ -580,11 +585,14 @@ export class NzbhydraSearcher {
               headers,
             });
             const pageData = await parseNewznabXmlWithMeta(pageResp.data);
-            if (pageData.results.length === 0) break;
+            recordTransport('aggregate',pageData.validFeed ? (pageData.results.length ? 'nonempty' : 'empty') : 'failed');
+            if (!nextPage(results,pageData,total,currentOffset)) { recordPaginationUncertain(); break; }
             results.push(...pageData.results);
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
+            recordPaginationUncertain();
+            recordTransport('aggregate','failed');
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  NZBHydra pagination page ${page} timed out after ${this.timeoutSeconds}s`);
@@ -607,6 +615,7 @@ export class NzbhydraSearcher {
         this.timedOut = true;
         slog(`⏱️  NZBHydra request timed out after ${this.timeoutSeconds ?? DEFAULT_INDEXER_TIMEOUT_SECONDS}s`);
       }
+      recordTransport('aggregate','failed');
       console.error(`❌ NZBHydra search error:`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
