@@ -21,7 +21,7 @@
 import axios, { type AxiosRequestConfig } from 'axios';
 import { createHash } from 'node:crypto';
 import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
-import { managerAccount, managerUntil, noteManagerRefusal } from './prowlarrCooldown.js';
+import { managerAccount, managerUntil, noteManagerRefusal, prowlarrIndexerAccount, isProwlarrIndexerSuspension } from './prowlarrCooldown.js';
 import { recordTransport, recordPaginationUncertain, recordOrchestrationFailure, recordRawReuse } from '../routes/searchTransportEvidence.js';
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
@@ -65,8 +65,8 @@ function validateIdResults<T extends { title: string }>(
   return filtered;
 }
 
-// A visible refusal conservatively pauses this manager account as a whole.
-// We cannot identify all affected upstream accounts from aggregate responses.
+// Ambiguous refusals conservatively pause the whole manager. Only recognised
+// Prowlarr per-indexer suspensions can be scoped to that indexer.
 
 class ProwlarrSuppressed extends Error {}
 
@@ -84,32 +84,47 @@ export class ProwlarrSearcher {
     private timeoutSeconds: number = DEFAULT_INDEXER_TIMEOUT_SECONDS,
   ) {}
 
-  private async requestSearch(url: string, options: AxiosRequestConfig) {
+  private async requestSearch(url: string, options: AxiosRequestConfig, indexerId?: string) {
     const key = managerAccount(this.url, this.apiKey);
-    if (managerUntil(key) !== undefined) {
+    const indexerKey = indexerId === undefined ? undefined : prowlarrIndexerAccount(key, indexerId);
+    const managerBlocked = managerUntil(key) !== undefined;
+    if (managerBlocked || (indexerKey !== undefined && managerUntil(indexerKey) !== undefined)) {
       this.timedOut = true;
       recordOrchestrationFailure();
-      throw new ProwlarrSuppressed('Prowlarr search suppressed during manager cooldown');
+      throw new ProwlarrSuppressed(managerBlocked
+        ? 'Prowlarr search suppressed during manager cooldown'
+        : 'Prowlarr search suppressed during indexer cooldown');
     }
     const noteRefusal = (status: number | undefined, body: unknown, retryAfter: unknown) => {
-      if (!noteManagerRefusal(key, status, body, retryAfter)) return false;
+      // Only a recognised Prowlarr-generated suspension/quota response is
+      // indexer-specific. An ambiguous refusal still protects the manager.
+      const scoped = indexerKey !== undefined && isProwlarrIndexerSuspension(status, body);
+      if (!noteManagerRefusal(scoped ? indexerKey! : key, status, body, retryAfter)) return undefined;
       this.timedOut = true;
-      return true;
+      return scoped ? 'indexer' : 'manager';
     };
-    let response;
+    const start = performance.now();
+    let status: number | undefined;
     try {
-      response = await axios.get(url, options);
-    } catch (error) {
-      if (axios.isAxiosError(error) && noteRefusal(error.response?.status,
-        error.response?.data, error.response?.headers?.['retry-after'])) {
-        throw new Error('Prowlarr rate-limit refusal; manager cooldown started');
+      let response;
+      try {
+        response = await axios.get(url, options);
+      } catch (error) {
+        if (axios.isAxiosError(error)) {
+          status = error.response?.status;
+          const scope = noteRefusal(status, error.response?.data, error.response?.headers?.['retry-after']);
+          if (scope) throw new Error(`Prowlarr rate-limit refusal; ${scope} cooldown started`);
+        }
+        throw error;
       }
-      throw error;
+      status = response.status;
+      const scope = noteRefusal(status, response.data, response.headers?.['retry-after']);
+      if (scope) throw new Error(`Prowlarr rate-limit refusal; ${scope} cooldown started`);
+      return response;
+    } finally {
+      // Never log URL, headers or query parameters here.
+      console.log(`Prowlarr timing: ${indexerId === undefined ? 'aggregate' : 'indexer=' + indexerId} status=${status ?? 'error'} elapsedMs=${Math.round(performance.now()-start)}`);
     }
-    if (noteRefusal(response.status, response.data, response.headers?.['retry-after'])) {
-      throw new Error('Prowlarr rate-limit refusal; manager cooldown started');
-    }
-    return response;
   }
 
   /** Share only identical in-flight manager work, never settled responses. */
@@ -905,7 +920,7 @@ export class ProwlarrSearcher {
         params,
         headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
         timeout: this.getTimeoutMs(),
-      });
+      }, indexerId);
 
       const rawData = typeof response.data === 'string' ? response.data : '';
 
@@ -940,7 +955,7 @@ export class ProwlarrSearcher {
               params: { ...params, offset: currentOffset },
               headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
               timeout: this.getTimeoutMs(),
-            });
+            }, indexerId);
             const pageData = await parseNewznabXmlWithMeta(typeof pageResp.data === 'string' ? pageResp.data : '');
             recordTransport('perIndexer',pageData.validFeed ? (pageData.results.length ? 'nonempty' : 'empty') : 'failed');
             if (pageData.results.length === 0) break;
