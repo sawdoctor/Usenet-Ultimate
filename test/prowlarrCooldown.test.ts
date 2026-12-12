@@ -120,3 +120,40 @@ test('ID flights isolate distinct accounts, parameters and pagination policies',
     assert.equal(count(),4);
   });
 });
+
+test('explicit Prowlarr indexer suspension isolates one ID and leaves healthy IDs and aggregate available',async()=>{
+  await fixture(n=>{
+    if(n===1) throw Object.assign(new Error('fixture refusal'),{isAxiosError:true,response:{status:429,data:'<?xml version="1.0" encoding="UTF-8"?>\n<error code="429" description="Indexer is disabled till 12/12/2026 16:13:22 due to recent failures." />',headers:{'retry-after':'120'}}});
+    if(n===3) return {status:200,data:[],headers:{}};
+    return {status:200,data:'<rss><channel><title>Fixture</title></channel></rss>',headers:{}};
+  },async count=>{
+    const make=(key='fixture-key')=>new ProwlarrSearcher('http://127.0.0.1:19095',key,[]);
+    const query=(id:string,key?:string)=>observeTransport(()=>(make(key) as any).doNewznabSearch(id,'fixture',{t:'movie',cat:'2000',imdbid:'1234567'}));
+    assert.equal((await query('1')).transport.perIndexer.failed,1);
+    assert.equal((await query('1')).transport.orchestrationFailures,1);
+    assert.equal(count(),1);
+    assert.equal((await query('2')).transport.perIndexer.empty,1);
+    assert.equal(count(),2);
+    assert.equal((await observeTransport(()=>aggregate(make()))).transport.aggregate.empty,1);
+    assert.equal(count(),3);
+    assert.equal((await query('1','other-key')).transport.perIndexer.empty,1);
+    assert.equal(count(),4);
+  });
+});
+
+test('explicit Prowlarr query quota refusal is scoped, generic per-indexer 429 stays manager-wide',async()=>{
+  await fixture(n=>({status:429,headers:{'retry-after':'120'},data:n===1?
+    '<error code="429" description="User configurable Indexer Query Limit of 100 in last 24 hour(s) reached." />':
+    '<error code="429" description="Too many requests" />'}),async count=>{
+    const make=()=>new ProwlarrSearcher('http://127.0.0.1:19096','fixture-key',[]);
+    const query=(id:string)=>observeTransport(()=>(make() as any).doNewznabSearch(id,'fixture',{t:'movie',cat:'2000',imdbid:'1234567'}));
+    assert.equal((await query('1')).transport.perIndexer.failed,1);
+    assert.equal((await query('1')).transport.orchestrationFailures,1);
+    assert.equal(count(),1);
+    assert.equal((await query('2')).transport.perIndexer.failed,1);
+    assert.equal(count(),2);
+    assert.equal((await observeTransport(()=>aggregate(make()))).transport.orchestrationFailures,1);
+    assert.equal((await query('3')).transport.orchestrationFailures,1);
+    assert.equal(count(),2);
+  });
+});
