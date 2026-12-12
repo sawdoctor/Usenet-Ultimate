@@ -21,6 +21,7 @@ import { createFallbackGroup, type FallbackCandidate } from '../nzbdav/index.js'
 import { encodeTileEnvelope, toContentType } from '../nzbdav/redirectHelpers.js';
 import { registerDeleteAllTargets } from '../nzbdav/deleteAllTargetsStore.js';
 import { buildStreamDisplay } from './streamDisplay.js';
+import { addonIdentity } from './identity.js';
 
 // Ultimate Fallback tile name + path
 const UF_TILE_BASE_NAME = '👑 Ultimate Fallback';
@@ -211,7 +212,7 @@ export function buildStreams(ctx: StreamBuildContext): StreamBuildOutput {
     // Compute bingeGroup for auto-play / binge watching
     let bingeGroup: string | undefined;
     if (autoPlay.enabled && type === 'series') {
-      bingeGroup = 'usenetultimate';
+      bingeGroup = addonIdentity.bingeGroup;
       switch (autoPlay.method) {
         case 'matchingFile': {
           const attrs = (autoPlay.attributes || ['resolution', 'quality', 'releaseGroup']);
@@ -227,7 +228,7 @@ export function buildStreams(ctx: StreamBuildContext): StreamBuildOutput {
         case 'matchingIndex':
           bingeGroup += `|${streamIndex}`;
           break;
-        // 'firstFile': all streams get the same bingeGroup (just 'usenetultimate')
+        // 'firstFile': all streams get the same deployment bingeGroup
       }
     }
 
@@ -397,7 +398,7 @@ export function buildStreams(ctx: StreamBuildContext): StreamBuildOutput {
     });
     const ufUrl = `${getBaseUrl()}${getPathPrefix()}/${streamManifestKey}/nzbdav/stream/${UF_STREAM_PATH}?t=${ufT}`;
     // bingeGroup matches regular tiles so cross-episode auto-play can continue via UF.
-    const ufBingeGroup = autoPlay.enabled && autoPlay.method === 'firstFile' ? 'usenetultimate' : undefined;
+    const ufBingeGroup = autoPlay.enabled && autoPlay.method === 'firstFile' ? addonIdentity.bingeGroup : undefined;
     const ufDisplay = ufTileDisplay(config.ultimateFallback?.preferenceMode);
     streams.unshift({
       name: ufDisplay.name,
