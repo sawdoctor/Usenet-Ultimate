@@ -705,7 +705,7 @@ function pageItems(items: NewznabItem[], req: Request): { page: NewznabItem[]; o
   return { page: items.slice(offset, offset + limit), offset };
 }
 
-export function createNewznabRoutes(): Router {
+export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipelineSearch): Router {
   const router = Router({ mergeParams: true });
 
   router.get('/api', async (req: Request, res: Response) => {
@@ -830,10 +830,14 @@ export function createNewznabRoutes(): Router {
           return xml(res, itemsXml([], baseUrl, manifestKey));
         }
 
-        const snapshot = await pipelineSearch('series', imdbId, tvdbId, season, episode);
+        const snapshot = await searchPipeline('series', imdbId, tvdbId, season, episode);
         const items = mapPipelineResults(snapshot.results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode });
         searchEvidence.remember(manifestKey, { type:'series', imdbId:imdbId || undefined, tvdbId, season, episode }, snapshot.evidence, items.length, MAX_RESULTS);
-        return xml(res, itemsXml(items, baseUrl, manifestKey));
+        // The advertised total is the capped snapshot, not the raw search
+        // count. Return the requested slice, including an empty end page.
+        const { page, offset } = pageItems(items, req);
+        console.log(`Newznab ${t}: offset=${offset} returned=${page.length} total=${items.length}`);
+        return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
       }
 
       if (t === 'movie') {
@@ -846,10 +850,14 @@ export function createNewznabRoutes(): Router {
           return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
         }
 
-        const snapshot = await pipelineSearch('movie', imdbId, undefined, undefined, undefined);
+        const snapshot = await searchPipeline('movie', imdbId, undefined, undefined, undefined);
         const items = mapPipelineResults(snapshot.results, 'movie', { imdbId });
         searchEvidence.remember(manifestKey, { type:'movie', imdbId }, snapshot.evidence, items.length, MAX_RESULTS);
-        return xml(res, itemsXml(items, baseUrl, manifestKey));
+        // The advertised total is the capped snapshot, not the raw search
+        // count. Return the requested slice, including an empty end page.
+        const { page, offset } = pageItems(items, req);
+        console.log(`Newznab ${t}: offset=${offset} returned=${page.length} total=${items.length}`);
+        return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
       }
 
       if (t === 'search') {
