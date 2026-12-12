@@ -265,7 +265,6 @@ export class UsenetSearcher {
             complete = complete && !pageExitIp;
             if (!nextPage(results,pageData,total,currentOffset)) {
               complete = false;
-              recordPaginationUncertain();
               break;
             }
 
@@ -284,7 +283,6 @@ export class UsenetSearcher {
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
             complete = false;
-            recordPaginationUncertain();
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true; timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
