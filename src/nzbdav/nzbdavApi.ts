@@ -262,9 +262,9 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
  * Uses SABnzbd-compatible queue delete API
  */
 export async function cancelJob(nzoId: string, config: NZBDavConfig, reason?: string): Promise<void> {
+  if (!validJobId(nzoId)) { console.warn('NZBDav cancellation skipped: invalid job identifier'); return; }
   const baseUrl = config.url.replace(/\/$/, '');
   const cancelUrl = `${baseUrl}/api?mode=queue&name=delete&value=${encodeURIComponent(nzoId)}&apikey=${config.apiKey}`;
-  if (!validJobId(nzoId)) { console.warn('NZBDav cancellation skipped: invalid job identifier'); return; }
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {

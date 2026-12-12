@@ -8,6 +8,7 @@ import { posix as pathPosix } from 'path';
 import { config as globalConfig } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import type { NZBDavConfig, HistorySlot } from './types.js';
+import { validJobBatch } from './jobResponse.js';
 
 /**
  * Extract `name` (release folder, matches the submitted `nzbname`) and
@@ -54,10 +55,20 @@ export async function findHistoryEntriesByName(
   const baseUrl = config.url.replace(/\/$/, '');
   const userAgent = globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome;
   const target = name.toLowerCase();
-  const matchSlots = (slots: HistorySlot[]): string[] =>
-    slots.filter(s => (s.name || '').toLowerCase() === target)
-      .map(s => s.nzo_id || '')
-      .filter(id => id.length > 0);
+  // A malformed matched slot blocks the whole batch, including scoped fallback.
+  const matchSlots = (slots: HistorySlot[]): string[] | null => {
+    if (!Array.isArray(slots) || slots.some(s => !s || typeof s.name !== 'string')) {
+      console.warn('NZBDav history cleanup skipped: invalid history response');
+      return null;
+    }
+    const ids = slots.filter(s => s.name!.toLowerCase() === target).map(s => s.nzo_id);
+    if (ids.length === 0) return [];
+    if (!validJobBatch(ids)) {
+      console.warn('NZBDav history cleanup skipped: invalid job identifier in batch');
+      return null;
+    }
+    return ids;
+  };
 
   const fetchAll = async (withCategory: boolean): Promise<HistorySlot[] | null> => {
     const url = `${baseUrl}/api?mode=history&apikey=${config.apiKey}&output=json`
@@ -78,11 +89,12 @@ export async function findHistoryEntriesByName(
   const scoped = await fetchAll(true);
   if (scoped === null) return [];
   const found = matchSlots(scoped);
+  if (found === null) return [];
   if (found.length > 0) return found;
 
   const unscoped = await fetchAll(false);
   if (unscoped === null) return [];
-  return matchSlots(unscoped);
+  return matchSlots(unscoped) ?? [];
 }
 
 /**
@@ -93,7 +105,11 @@ export async function findHistoryEntriesByName(
  * best-effort and the user can re-trigger delete to retry naturally.
  */
 export async function deleteFromHistory(nzoIds: string[], config: NZBDavConfig, reason?: string): Promise<void> {
-  if (nzoIds.length === 0) return;
+  if (Array.isArray(nzoIds) && nzoIds.length === 0) return;
+  if (!validJobBatch(nzoIds)) {
+    console.warn('NZBDav history removal skipped: invalid job identifier in batch');
+    return;
+  }
   const baseUrl = config.url.replace(/\/$/, '');
   const params = new URLSearchParams();
   params.set('mode', 'history');
