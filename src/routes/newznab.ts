@@ -21,6 +21,7 @@
  */
 
 import { Router, type Request, type Response } from 'express';
+import { createHash } from 'node:crypto';
 import { SearchEvidenceStore, identityKey, type SearchIdentity } from './searchEvidence.js';
 import { config, configData } from '../config/index.js';
 import { arrPipelineKey, ArrPipelineFlights, reusedPipeline, type SearchSnapshot } from './arrPipelineFlight.js';
@@ -148,10 +149,19 @@ function parsePubDate(raw: unknown): Date {
   return isNaN(d.getTime()) ? new Date() : d;
 }
 
+// Legacy IDs truncate the title/link bytes and can collide. Keep the migration
+// explicit: changing IDs can cause existing Arr RSS/history entries to be rediscovered.
+function releaseGuid(title: string, link: string, stable: boolean): string {
+  return stable
+    ? 'uu2-' + createHash('sha256').update(JSON.stringify([title, link])).digest('hex')
+    : Buffer.from(`${title}\n${link}`).toString('base64url').slice(0, 40);
+}
+
 function mapPipelineResults(
   results: any[],
   type: 'movie' | 'series',
   ctx: { imdbId?: string; tvdbId?: string; season?: number; episode?: number },
+  stableGuids: boolean,
 ): NewznabItem[] {
   const items: NewznabItem[] = [];
   const seen = new Set<string>();
@@ -159,7 +169,7 @@ function mapPipelineResults(
     const link: string | undefined = r?.link;
     if (!link || !/^https?:\/\//i.test(link)) continue; // EasyNews DDL-only entries lack an NZB link
     const title: string = r?.title || 'Unknown release';
-    const guid = Buffer.from(`${title}\n${link}`).toString('base64url').slice(0, 40);
+    const guid = releaseGuid(title, link, stableGuids);
     if (seen.has(guid)) continue;
     seen.add(guid);
     items.push({
@@ -650,7 +660,7 @@ function findCachedResultByUrl(url: string): { title: string; indexer: string | 
 // RSS passthrough via Prowlarr (recent releases — the piece Stremio can't do)
 // ---------------------------------------------------------------------------
 
-async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
+async function prowlarrRecent(categories: number[], stableGuids: boolean): Promise<NewznabItem[]> {
   if (config.indexManager !== 'prowlarr' || !config.prowlarrUrl || !config.prowlarrApiKey) return [];
   const data = await fetchProwlarrRecent(String(config.prowlarrUrl), String(config.prowlarrApiKey), categories, RSS_LIMIT);
 
@@ -664,7 +674,7 @@ async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
     const isMovie = catIds.some((c) => c >= 2000 && c < 3000);
     items.push({
       title,
-      guid: Buffer.from(`${title}\n${link}`).toString('base64url').slice(0, 40),
+      guid: releaseGuid(title, link, stableGuids),
       nzbUrl: link,
       size: Number(r?.size) || 0,
       pubDate: parsePubDate(r?.publishDate),
@@ -673,7 +683,13 @@ async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
     });
   }
   items.sort((a, b) => b.pubDate.getTime() - a.pubDate.getTime());
-  return items.slice(0, RSS_LIMIT);
+  if (!stableGuids) return items.slice(0, RSS_LIMIT);
+  const seen = new Set<string>();
+  return items.filter(item => {
+    if (seen.has(item.guid)) return false;
+    seen.add(item.guid);
+    return true;
+  }).slice(0, RSS_LIMIT);
 }
 
 // ---------------------------------------------------------------------------
@@ -707,6 +723,8 @@ function pageItems(items: NewznabItem[], req: Request): { page: NewznabItem[]; o
 
 export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipelineSearch): Router {
   const router = Router({ mergeParams: true });
+  // Freeze identity policy for this router's lifetime, not per request.
+  const stableGuids = envFlag('UU_NEWZNAB_STABLE_GUIDS', false);
 
   router.get('/api', async (req: Request, res: Response) => {
     const t = String(req.query.t ?? '').toLowerCase();
@@ -813,7 +831,7 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
 
         // True RSS poll: no ids, no season, no text query — Sonarr's periodic feed sync.
         if (!imdbId && !tvdbId && season === undefined && !qParam) {
-          const items = await prowlarrRecent([5000]);
+          const items = await prowlarrRecent([5000], stableGuids);
           const { page, offset } = pageItems(items, req);
           return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
         }
@@ -831,7 +849,7 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
         }
 
         const snapshot = await searchPipeline('series', imdbId, tvdbId, season, episode);
-        const items = mapPipelineResults(snapshot.results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode });
+        const items = mapPipelineResults(snapshot.results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode }, stableGuids);
         searchEvidence.remember(manifestKey, { type:'series', imdbId:imdbId || undefined, tvdbId, season, episode }, snapshot.evidence, items.length, MAX_RESULTS);
         // The advertised total is the capped snapshot, not the raw search
         // count. Return the requested slice, including an empty end page.
@@ -845,13 +863,13 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
         const imdbId = imdb ? (imdb.startsWith('tt') ? imdb : `tt${imdb}`) : '';
 
         if (!imdbId) {
-          const items = await prowlarrRecent([2000]);
+          const items = await prowlarrRecent([2000], stableGuids);
           const { page, offset } = pageItems(items, req);
           return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
         }
 
         const snapshot = await searchPipeline('movie', imdbId, undefined, undefined, undefined);
-        const items = mapPipelineResults(snapshot.results, 'movie', { imdbId });
+        const items = mapPipelineResults(snapshot.results, 'movie', { imdbId }, stableGuids);
         searchEvidence.remember(manifestKey, { type:'movie', imdbId }, snapshot.evidence, items.length, MAX_RESULTS);
         // The advertised total is the capped snapshot, not the raw search
         // count. Return the requested slice, including an empty end page.
@@ -878,7 +896,7 @@ export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipe
         const cats = wantsMovies || wantsTv
           ? [...(wantsMovies ? [2000] : []), ...(wantsTv ? [5000] : [])]
           : [2000, 5000];
-        const items = await prowlarrRecent(cats);
+        const items = await prowlarrRecent(cats, stableGuids);
         const { page, offset } = pageItems(items, req);
         return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
       }
