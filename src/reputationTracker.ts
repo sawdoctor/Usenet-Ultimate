@@ -21,6 +21,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './config/index.js';
 import { getLatestVersions } from './versionFetcher.js';
+import { removePrivateReputationFields, writePrivateReputationFile } from './reputationPrivacy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,7 +41,6 @@ export interface ReleaseRecord {
   title: string;
   releaseGroup: string | null;
   indexer: string | null;
-  nzbUrl?: string;
   firstSeen: string;
   lastSeen: string;
   health: { alive: number; dead: number; lastResult: 'alive' | 'dead' | null; lastMessage?: string; lastChecked?: string };
@@ -106,10 +106,19 @@ function loadFile(): ReputationData {
       if (repaired > 0) {
         console.log(`\u{1F4C8} Reputation: repaired ${repaired} record(s) with missing or non-numeric counters on load`);
       }
+      const removed = removePrivateReputationFields(parsed);
+      if (removed > 0) {
+        try {
+          writePrivateReputationFile(REPUTATION_FILE, parsed);
+          console.log(`Reputation: removed ${removed} private diagnostic fields; counters retained`);
+        } catch {
+          console.error('Reputation: privacy migration could not persist; legacy file requires operator attention');
+        }
+      }
       return parsed;
     }
   } catch (err) {
-    console.error('\u{1F4C8} Reputation: error loading file:', err);
+    console.error('\u{1F4C8} Reputation: error loading file');
   }
   return { releases: {}, groups: {}, indexers: {} };
 }
@@ -120,9 +129,9 @@ function scheduleSave(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
-      fs.writeFileSync(REPUTATION_FILE, JSON.stringify(data, null, 2), 'utf-8');
+      writePrivateReputationFile(REPUTATION_FILE, data);
     } catch (err) {
-      console.error('\u{1F4C8} Reputation: error saving file:', err);
+      console.error('\u{1F4C8} Reputation: error saving file');
     }
   }, 2000);
 }
@@ -191,14 +200,13 @@ function aggFor(map: { [k: string]: AggregateStats }, key: string | null): Aggre
   return map[key];
 }
 
-function getOrCreateRelease(title: string, indexer: string | null, nzbUrl?: string): ReleaseRecord {
+function getOrCreateRelease(title: string, indexer: string | null): ReleaseRecord {
   const key = releaseKey(title);
   if (!data.releases[key]) {
     data.releases[key] = {
       title,
       releaseGroup: parseReleaseGroup(title),
       indexer,
-      nzbUrl,
       firstSeen: now(),
       lastSeen: now(),
       health: { alive: 0, dead: 0, lastResult: null },
@@ -211,7 +219,6 @@ function getOrCreateRelease(title: string, indexer: string | null, nzbUrl?: stri
   const rec = data.releases[key];
   rec.lastSeen = now();
   if (indexer && !rec.indexer) rec.indexer = indexer;
-  if (nzbUrl && !rec.nzbUrl) rec.nzbUrl = nzbUrl;
   return rec;
 }
 
@@ -236,7 +243,6 @@ export function recordHealthCheck(
   const rec = getOrCreateRelease(title, indexer);
   rec.health[alive ? 'alive' : 'dead']++;
   rec.health.lastResult = alive ? 'alive' : 'dead';
-  rec.health.lastMessage = message;
   rec.health.lastChecked = now();
   const newlyPassworded = !rec.passworded && /password|encrypt/i.test(message || '');
   if (newlyPassworded) rec.passworded = true;
@@ -300,11 +306,10 @@ export function recordDeadCacheEvidence(
   nzbUrl: string,
 ): void {
   if (!title) return;
-  const rec = getOrCreateRelease(title, indexer, nzbUrl);
+  const rec = getOrCreateRelease(title, indexer);
   if (rec.health.dead > 0 || rec.health.alive > 0) return; // already has health evidence
   rec.health.dead++;
   rec.health.lastResult = 'dead';
-  rec.health.lastMessage = 'Known dead from persistent NZB cache';
   rec.health.lastChecked = now();
 
   const g = aggFor(data.groups, rec.releaseGroup);
@@ -327,12 +332,12 @@ export function recordGrab(
   // durable grab correlation upstream this should now be rare; when it does
   // happen, recording nothing is strictly better than recording a fiction.
   if (!meta?.title) {
-    console.warn(`\u{1F4C8} Reputation: grab could not be correlated to a known result — not recorded (${nzbUrl.slice(0, 60)}...)`);
+    console.warn(`\u{1F4C8} Reputation: grab could not be correlated to a known result — not recorded`);
     return;
   }
   const title = meta.title;
-  const rec = getOrCreateRelease(title, meta?.indexer ?? null, nzbUrl);
-  rec.grabs.push({ timestamp: now(), source: isArr ? 'arr' : 'other', userAgent: userAgent?.slice(0, 60) });
+  const rec = getOrCreateRelease(title, meta?.indexer ?? null);
+  rec.grabs.push({ timestamp: now(), source: isArr ? 'arr' : 'other' });
   if (rec.grabs.length > 20) rec.grabs.shift();
 
   if (isArr) {
@@ -365,7 +370,6 @@ export function recordStreamOutcome(
   const rec = getOrCreateRelease(title, indexer);
   if (!rec.streams) rec.streams = { succeeded: 0, failed: 0 };
   rec.streams[success ? 'succeeded' : 'failed']++;
-  rec.streams.lastMessage = message;
   rec.streams.lastAt = now();
   if (/password|encrypt/i.test(message || '')) rec.passworded = true;
   // A stream outcome resolves the release unless an *arr grab is mid-flight.
@@ -373,7 +377,6 @@ export function recordStreamOutcome(
     rec.outcome = {
       status: success ? 'success' : 'failed',
       bucket: success ? undefined : classifyFailMessage(message),
-      failMessage: message || undefined,
       resolvedAt: now(),
       source: 'stremio',
     };
@@ -463,7 +466,7 @@ function makeArrHistoryProvider(name: string, baseUrl: string, apiKey: string): 
         }
         return byTitle;
       } catch (err: any) {
-        logFetchFailure(`cannot reach ${name} at ${base} — ${err?.message || err}`);
+        logFetchFailure(`cannot reach ${name} (transport error)`);
         return null;
       }
     },
@@ -513,7 +516,7 @@ function buildProviders(): OutcomeProvider[] {
       if (!keys[idx]) {
         // Half-configured is almost always a typo — say so rather than
         // silently running with one fewer outcome source than intended.
-        console.error(`\u{1F4C8} Reputation: ${env}_URL[${idx}] is set (${url}) but ${env}_API_KEY${urls.length > 1 ? `[${idx}]` : ''} is missing — this instance will not be polled`);
+        console.error(`\u{1F4C8} Reputation: ${env}_URL[${idx}] is set but ${env}_API_KEY${urls.length > 1 ? `[${idx}]` : ''} is missing — this instance will not be polled`);
         return;
       }
       providers.push(makeArrHistoryProvider(urls.length > 1 ? `${label}-${idx + 1}` : label, url, keys[idx]));
@@ -559,7 +562,7 @@ const nzbdavHistoryProvider: OutcomeProvider = {
       }
       return byTitle;
     } catch (err: any) {
-      logFetchFailure(`cannot reach nzbdav at ${base} — ${err?.message || err}`);
+      logFetchFailure(`cannot reach nzbdav (transport error)`);
       return null;
     }
   },
@@ -578,7 +581,6 @@ function resolveOutcome(rec: ReleaseRecord, ok: boolean, message: string | undef
   rec.outcome = {
     status: ok ? 'success' : 'failed',
     bucket: ok ? undefined : classifyFailMessage(message),
-    failMessage: message || undefined,
     resolvedAt: now(),
     source,
   };
@@ -648,7 +650,7 @@ export function startReputationReconciler(): void {
   reconcilerStarted = true;
   setInterval(() => {
     reconcileWithNzbdav().catch(err => {
-      console.error('\u{1F4C8} Reputation: unexpected reconciler error:', err);
+      console.error('\u{1F4C8} Reputation: unexpected reconciler error');
     });
   }, RECONCILE_INTERVAL_MS);
   console.log('\u{1F4C8} Reputation tracker active (Stremio outcomes: live; grab outcomes: provider-based reconciler every 5 min)');
