@@ -2,6 +2,7 @@
  * Never interpret a read/parse/shape failure as empty history.
  */
 import fs from 'node:fs';
+import path from 'node:path';
 
 function map(value: unknown): value is Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -37,7 +38,7 @@ export function readReputation(file: string, allowAbsent: boolean): { kind: 'abs
     if (allowAbsent && (error as NodeJS.ErrnoException).code === 'ENOENT') {
       // Ensure the containing directory itself exists; ENOENT from a missing
       // directory is not evidence of an intentionally empty history.
-      if (!fs.statSync(requireParent(file)).isDirectory()) throw new Error('Missing reputation directory');
+      if (!fs.statSync(path.dirname(file)).isDirectory()) throw new Error('Missing reputation directory');
       return { kind: 'absent' };
     }
     throw error;
@@ -47,7 +48,3 @@ export function readReputation(file: string, allowAbsent: boolean): { kind: 'abs
   return { kind: 'loaded', value };
 }
 
-function requireParent(file: string): string {
-  return path.dirname(file);
-}
-import path from 'node:path';
