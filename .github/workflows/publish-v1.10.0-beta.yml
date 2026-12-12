@@ -1,0 +1,171 @@
+name: Publish UU v1.10.0-beta
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/publish-v1.10.0-beta.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: uu-v1.10.0-beta-release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/sawdoctor/usenet-ultimate
+  VERSION: 1.10.0-beta
+  SOURCE_SHA: 95ef177e6a517842af28a4f6e67b8e9f73de5a97
+jobs:
+  preflight:
+    if: github.repository == 'sawdoctor/Usenet-Ultimate' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 95ef177e6a517842af28a4f6e67b8e9f73de5a97
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Confirm exact source and unused beta tags
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          node -e 'for(const p of ["./package.json","./ui/package.json","./package-lock.json","./ui/package-lock.json"]){const v=require(p);if(v.version!==process.env.VERSION||(v.packages&&v.packages[""].version!==process.env.VERSION))process.exit(1)}'
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"
+          rc=$?
+          set -e
+          test "$rc" = 2
+          if output=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" 2>&1); then
+            echo "Beta image already exists; refusing overwrite"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Eiq 'not found|manifest unknown' <<< "$output"
+          ! grep -Eiq 'unauthorized|denied|forbidden|timeout' <<< "$output"
+  build:
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 95ef177e6a517842af28a4f6e67b8e9f73de5a97
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: ghcr.io/sawdoctor/usenet-ultimate:build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+          build-args: VERSION=1.10.0-beta
+      - name: Native offline runtime validation before pushing staging image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          candidate="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          test "$(docker image inspect --format '{{.Architecture}}' "$candidate")" = "$ARCH"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$candidate")" = "$VERSION"
+          bash scripts/offline-beta-smoke.sh "$candidate" | tee /tmp/uu-smoke.log
+          grep -F '"version":"1.10.0-beta"' /tmp/uu-smoke.log
+          docker push "$candidate"
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish only the beta manifest after both native smoke tests
+        run: |
+          set -euo pipefail
+          if output=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" 2>&1); then
+            echo "Beta image already exists; refusing overwrite"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Eiq 'not found|manifest unknown' <<< "$output"
+          ! grep -Eiq 'unauthorized|denied|forbidden|timeout' <<< "$output"
+          prefix="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker buildx imagetools create -t "$IMAGE:v$VERSION" "$prefix-amd64" "$prefix-arm64"
+          docker buildx imagetools inspect "$IMAGE:v$VERSION"
+          docker buildx imagetools inspect --raw "$IMAGE:v$VERSION" | jq -e '[.manifests[] | select(.platform.os=="linux") | .platform.architecture] | sort == ["amd64","arm64"]'
+  release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 95ef177e6a517842af28a4f6e67b8e9f73de5a97
+      - name: Create GitHub prerelease for the exact validated source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"
+          rc=$?
+          set -e
+          test "$rc" = 2
+          cat > /tmp/uu-release.md <<'NOTES'
+          ## What's new
+
+          Faster and safer Newznab searching: corrected movie/TV pagination, improved metadata and cache isolation, coalesced concurrent requests, scoped Prowlarr indexer cooldowns, and per-indexer timings.
+
+          Selected-grab health checking reuses the already-fetched payload, even when cache admission fails. Arr speculative candidate prefetch stays disabled. Fallback payload reuse and duplicate submission guards are improved.
+
+          Optional addon identity, display name and binge group. Optional collision-resistant release IDs via `UU_NEWZNAB_STABLE_GUIDS=1`; existing IDs remain the default because migration can cause release rediscovery. Review the [migration precautions](https://github.com/sawdoctor/Usenet-Ultimate/blob/95ef177e6a517842af28a4f6e67b8e9f73de5a97/docs/newznab-guid-migration.md) before enabling.
+
+          Thanks to @mxttbennett for contributions adapted from #11 and #12. Integration PR: #15. These are partial integrations; automatic warming and adaptive ranking are deferred.
+
+          ## Validation
+
+          CI, native AMD64 and ARM64 tests/builds and isolated Docker health/WebUI/version smoke checks passed before publication. Earlier OptiPlex live tests confirmed pagination, scoped cooldown, and a selected grab/import with one logged NZB fetch and three archive samples checked. This does not establish exact provider-side accounting, full archive integrity, cross-host rate limits, or live ARM64 integration.
+
+          ## Install the beta
+
+          ```yaml
+          image: ghcr.io/sawdoctor/usenet-ultimate:v1.10.0-beta
+          ```
+
+          Available for linux/amd64 and linux/arm64. Back up your configuration and retain your stable image before testing. Experimental options remain opt-in. The stable channel and latest image are unchanged.
+
+          [Detailed candidate notes](https://github.com/sawdoctor/Usenet-Ultimate/blob/95ef177e6a517842af28a4f6e67b8e9f73de5a97/docs/v1.10.0-beta-release-notes.md).
+          NOTES
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "v$VERSION" --prerelease --latest=false --notes-file /tmp/uu-release.md
