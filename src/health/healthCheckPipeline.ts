@@ -39,13 +39,7 @@ export async function performHealthCheck(
 ): Promise<HealthCheckResult> {
   // Create a short label for log lines so parallel checks can be distinguished
   // Updated after NZB parsing to use the actual content base name
-  let nzbLabel = (() => {
-    try {
-      const url = new URL(nzbUrl);
-      const path = url.pathname.split('/').filter(Boolean).pop() || url.hostname;
-      return path.replace(/\.nzb$/i, '').substring(0, 30);
-    } catch { return nzbUrl.substring(0, 30); }
-  })();
+  let nzbLabel = 'NZB';
   const log = (msg: string) => console.log(`  [${nzbLabel}] ${msg}`);
   const warn = (msg: string) => console.warn(`  [${nzbLabel}] ${msg}`);
 
@@ -194,7 +188,7 @@ export async function performHealthCheck(
                 try { endSocket.destroy(); } catch {}
                 endSocket = undefined;
               }
-              warn(`[7z] End metadata fetch failed: ${(err as Error).message}`);
+              warn(`[7z] End metadata fetch failed: [details withheld]`);
             }
           }
 
@@ -251,7 +245,7 @@ export async function performHealthCheck(
 
           break; // Inspection succeeded — stop trying providers
         } catch (err) {
-          warn(`⚠️ Archive inspection failed (${inspectionProvider.name}): ${(err as Error).message}`);
+          warn(`⚠️ Archive inspection failed (${inspectionProvider.name}): [details withheld]`);
         }
       }
     }
@@ -435,11 +429,10 @@ export async function performHealthCheck(
         playable: false
       };
     }
-    const errorMsg = (error as Error).message;
-    console.error(`❌ Health check error for ${nzbUrl.substring(0, 100)}:`, errorMsg);
+    console.error('❌ Health check failed (upstream details withheld)');
     return {
       status: 'error',
-      message: `Check failed: ${errorMsg}`,
+      message: 'Check failed: upstream or parsing error',
       playable: false
     };
   }

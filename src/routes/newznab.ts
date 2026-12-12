@@ -208,7 +208,7 @@ async function fetchNzbCoalesced(target: string): Promise<{ buf: Buffer } | { er
       try { cacheNzbContent(target, buf.toString('utf8')); } catch { /* noop — caching must never break a grab */ }
       return { buf };
     } catch (err) {
-      return { error: `NZB download failed: ${(err as Error)?.message || err}`, status: 502 };
+      return { error: 'NZB download failed', status: 502 };
     }
   }, () => {
     console.log(`\u{1F4E6} Newznab t=get: joining in-flight upstream fetch — no second download`);
@@ -249,7 +249,7 @@ async function inspectSelectedNzb(
   } catch (err) {
     // A malformed payload is not grounds for refusing the grab: the download
     // client is a better judge of that than a parse failure here.
-    console.warn(`\u{1F50E} Newznab t=get: could not parse NZB for inspection (${(err as Error)?.message || err}) — serving unparsed`);
+    console.warn(`\u{1F50E} Newznab t=get: could not parse NZB for inspection (details withheld) — serving unparsed`);
     return null;
   }
 
@@ -452,12 +452,12 @@ async function selectedGrabBlockReason(
     const result = await verifySelectedGrab(target, providers, identity);
     if (result.status === 'blocked') return result.message;
     if (result.status === 'error') {
-      console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB (${result.message})`);
+      console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB`);
     } else {
-      console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status} — ${result.message}`);
+      console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status}`);
     }
   } catch (err) {
-    console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (${(err as Error)?.message || err})`);
+    console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (details withheld)`);
   }
   return null;
 }
@@ -702,13 +702,13 @@ export function createNewznabRoutes(): Router {
           console.log(`\u{1F4E6} Newznab t=get: payload cache HIT (${cachedNzb.length} bytes) — no upstream fetch`);
           const reject = await inspectSelectedNzb(cachedNzb, target, grabIdentity);
           if (reject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${reject}`);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${reject}`);
             return errorXml(res, 300, `Release rejected on inspection: ${reject}`, 404);
           }
           const healthReject = await selectedGrabBlockReason(target, hcProviders, grabIdentity);
           if (healthReject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
-            return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — health check blocked`);
+            return errorXml(res, 300, 'Release rejected by health checks', 404);
           }
           recordDeliveredGrab();
           res.status(200).setHeader('Content-Type', 'application/x-nzb');
@@ -724,13 +724,13 @@ export function createNewznabRoutes(): Router {
         // the shared buffer — parsing is local, so this costs no extra request.
         const rejectFresh = await inspectSelectedNzb(buf.toString('utf8'), target, grabIdentity);
         if (rejectFresh) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${rejectFresh}`);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${rejectFresh}`);
           return errorXml(res, 300, `Release rejected on inspection: ${rejectFresh}`, 404);
         }
         const healthReject = await selectedGrabBlockReason(target, hcProviders, grabIdentity);
         if (healthReject) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
-          return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — health check blocked`);
+          return errorXml(res, 300, 'Release rejected by health checks', 404);
         }
         recordDeliveredGrab();
         res.status(200)
@@ -830,8 +830,8 @@ export function createNewznabRoutes(): Router {
 
       return errorXml(res, 202, `Unsupported function: ${t || '(none)'}`);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Internal error';
-      console.error(`❌ Newznab route error (t=${t}): ${message}`);
+      const message = 'Internal Newznab error';
+      console.error('❌ Newznab route error (details withheld)');
       return errorXml(res, 900, message, 500);
     }
   });

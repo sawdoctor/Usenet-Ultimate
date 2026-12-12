@@ -187,7 +187,7 @@ export class UsenetSearcher {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
-            slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+            slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             break;
           }
         }
@@ -202,9 +202,8 @@ export class UsenetSearcher {
         console.error(`❌ Search error for ${this.indexer.name}:`);
         if (error.response) {
           console.error(`   Status: ${error.response.status}`);
-          console.error(`   Data:`, error.response.data?.substring?.(0, 200));
         } else {
-          console.error(`   ${error.message}`);
+          console.error('   Transport error (details withheld)');
         }
       }
       return [];
@@ -329,7 +328,7 @@ export class UsenetSearcher {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
-            slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+            slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             break;
           }
         }
@@ -345,7 +344,7 @@ export class UsenetSearcher {
         if (error.response) {
           console.error(`   Status: ${error.response.status}`);
         } else {
-          console.error(`   ${error.message}`);
+          console.error('   Transport error (details withheld)');
         }
       }
       return [];
@@ -650,7 +649,7 @@ export class UsenetSearcher {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
-            slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+            slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             break;
           }
         }
@@ -720,7 +719,7 @@ export class UsenetSearcher {
         if (error.response) {
           console.error(`   Status: ${error.response.status}`);
         } else {
-          console.error(`   ${error.message}`);
+          console.error('   Transport error (details withheld)');
         }
       }
       return [];
