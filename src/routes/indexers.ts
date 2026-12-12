@@ -226,15 +226,16 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
 
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
       const headers = { 'User-Agent': userAgent };
-      console.log('\u{1F4E4} Request to test indexer:', { url: indexer.zyclops?.enabled ? '(via Zyclops)' : searchUrl, headers });
+      const startedAt = Date.now();
       // SAFETY: Skip proxy when going through Zyclops
       const response = indexer.zyclops?.enabled
         ? await fetch(searchUrl, { headers })
         : await proxyFetch(searchUrl, { headers }, indexer.name);
 
+      console.log(`Manual indexer test: HTTP ${response.status}, elapsedMs=${Date.now() - startedAt}`);
       if (!response.ok) {
         return res.status(400).json({
-          error: `Indexer returned ${response.status}: ${response.statusText}`
+          error: `Indexer returned HTTP ${response.status}`
         });
       }
 
@@ -263,7 +264,7 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
       });
     } catch (error) {
       res.status(500).json({
-        error: error instanceof Error ? error.message : 'Test failed'
+        error: 'Indexer test failed; check connectivity and configuration'
       });
     }
   });
@@ -283,12 +284,13 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
 
       const userAgent5 = config.userAgents?.indexerSearch || getLatestVersions().chrome;
       const headers = { 'User-Agent': userAgent5 };
-      console.log('\u{1F4E4} Request to test new indexer:', { url: searchUrl, headers });
+      const startedAt = Date.now();
       const response = await proxyFetch(searchUrl, { headers }, name);
 
+      console.log(`Manual indexer test: HTTP ${response.status}, elapsedMs=${Date.now() - startedAt}`);
       if (!response.ok) {
         return res.status(400).json({
-          error: `Indexer returned ${response.status}: ${response.statusText}`
+          error: `Indexer returned HTTP ${response.status}`
         });
       }
 
@@ -317,7 +319,7 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
       });
     } catch (error) {
       res.status(500).json({
-        error: error instanceof Error ? error.message : 'Test failed'
+        error: 'Indexer test failed; check connectivity and configuration'
       });
     }
   });
