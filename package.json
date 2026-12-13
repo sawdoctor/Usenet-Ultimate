@@ -1,6 +1,6 @@
 {
   "name": "usenet-ultimate",
-  "version": "1.10.0-beta",
+  "version": "1.10.1-beta",
   "description": "Modern Usenet streaming addon for Stremio",
   "main": "dist/server.js",
   "type": "module",
