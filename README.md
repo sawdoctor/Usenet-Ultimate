@@ -52,15 +52,36 @@ The stable `latest` tag points to the same multi-architecture image. Independent
 
 Validated for the documented InfiniDysk/NzbDAV integration. Standalone SABnzbd has known limitations with multi-entry history removal and cancellation confirmation. Live ARM64 integration remains untested. Existing logs and backups are not scrubbed by this update. Retain the previous image and configuration backup for rollback.
 
-This stable-only hotfix does not include beta search/performance changes. The corresponding beta fixes are awaiting deployment validation.
+This stable-only hotfix does not include beta search/performance changes. The corresponding beta fixes are available in [v1.10.1-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.1-beta).
+
+---
+
+## What's New in v1.10.1-beta
+
+**Available now:** [v1.10.1-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.1-beta). Existing beta users are recommended to update after backing up their configuration.
+
+- Includes the independently reviewed security and data integrity corrections from stable v1.9.3.
+- Improves compatible concurrent direct NZB download sharing and rate-limit protection.
+- Guards against repeated, empty and incorrect pagination responses.
+- Retains the beta search performance improvements and existing reputation history.
+
+```yaml
+image: ghcr.io/sawdoctor/usenet-ultimate:v1.10.1-beta
+```
+
+The reviewed application revision passed 140 automated tests, independent security retesting, isolated OptiPlex runtime checks and NAS startup validation. All existing reputation record identities were retained during the NAS upgrade. The versioned AMD64 and ARM64 images passed native automated tests and offline health, version and WebUI checks. See the [publication workflow](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/49143326394).
+
+Mixed Arr and direct download sharing still requires further integration. Standalone SABnzbd has known limitations with multi-entry history removal and cancellation confirmation. Live ARM64 integration remains untested.
+
+The previous beta remains available for rollback. Stable v1.9.3 and the stable `latest` image are unchanged.
 
 ---
 
 ## What's New in v1.10.0-beta
 
-**Available now as a prerelease:** [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta). The current stable release is [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3); the `latest` image follows stable.
+**Previous beta release:** [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta). The current stable release is [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3); the `latest` image follows stable.
 
-To test the beta, back up your configuration and change only the image in your existing Docker Compose service:
+For historical reference, the original beta image was:
 
 ```yaml
 image: ghcr.io/sawdoctor/usenet-ultimate:v1.10.0-beta
