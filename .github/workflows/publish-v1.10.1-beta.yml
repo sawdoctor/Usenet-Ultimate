@@ -1,0 +1,202 @@
+name: Publish UU v1.10.1-beta
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/publish-v1.10.1-beta.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: uu-v1.10.1-beta-release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/sawdoctor/usenet-ultimate
+  VERSION: 1.10.1-beta
+  SOURCE_SHA: a453f2129c2fc172add57b86c74cf9efe7dfe5c8
+jobs:
+  preflight:
+    if: github.repository == 'sawdoctor/Usenet-Ultimate' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a453f2129c2fc172add57b86c74cf9efe7dfe5c8
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Confirm exact source and unused beta version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          node -e 'for(const p of ["./package.json","./ui/package.json","./package-lock.json","./ui/package-lock.json"]){const v=require(p);if(v.version!==process.env.VERSION||(v.packages&&v.packages[""].version!==process.env.VERSION))process.exit(1)}'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.9.3
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"
+          rc=$?
+          set -e
+          test "$rc" = 2
+          if output=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" 2>&1); then
+            echo "Versioned image already exists; refusing overwrite"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Eiq 'not found|manifest unknown' <<< "$output"
+          ! grep -Eiq 'unauthorized|denied|forbidden|timeout' <<< "$output"
+  build:
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a453f2129c2fc172add57b86c74cf9efe7dfe5c8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: ghcr.io/sawdoctor/usenet-ultimate:build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+          build-args: VERSION=1.10.1-beta
+      - name: Validate native image with offline health and WebUI checks
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          candidate="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          test "$(docker image inspect --format '{{.Architecture}}' "$candidate")" = "$ARCH"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$candidate")" = "$VERSION"
+          cid=$(docker run -d --network none "$candidate")
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$cid")" = none
+          test "$(docker inspect --format '{{len .Mounts}}' "$cid")" = 0
+          ok=0
+          for i in $(seq 1 36); do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" = healthy ]; then
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          test "$ok" = 1
+          docker exec "$cid" wget -qO- http://127.0.0.1:1337/health | tee /tmp/uu-health.json
+          jq -e --arg version "$VERSION" '.status=="ok" and .version==$version and .indexers==0 and .syncedIndexers==0 and .easynewsEnabled==false' /tmp/uu-health.json
+          docker exec "$cid" wget -q -O /dev/null http://127.0.0.1:1337/
+          docker push "$candidate"
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish beta version only and verify stable remains unchanged
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.9.3
+          if output=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" 2>&1); then
+            echo "Versioned image already exists; refusing overwrite"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Eiq 'not found|manifest unknown' <<< "$output"
+          ! grep -Eiq 'unauthorized|denied|forbidden|timeout' <<< "$output"
+          digest() { docker buildx imagetools inspect "$1" | awk '/^Digest:/ {print $2; exit}'; }
+          stable_digest=$(digest "$IMAGE:latest")
+          test -n "$stable_digest"
+          test "$stable_digest" = "$(digest "$IMAGE:v1.9.3")"
+          prefix="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker buildx imagetools create -t "$IMAGE:v$VERSION" "$prefix-amd64" "$prefix-arm64"
+          docker buildx imagetools inspect "$IMAGE:v$VERSION"
+          docker buildx imagetools inspect --raw "$IMAGE:v$VERSION" | jq -e '[.manifests[] | select(.platform.os=="linux") | .platform.architecture] | sort == ["amd64","arm64"]'
+          test "$stable_digest" = "$(digest "$IMAGE:latest")"
+          test "$stable_digest" = "$(digest "$IMAGE:v1.9.3")"
+          docker buildx imagetools inspect "$IMAGE:latest"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a453f2129c2fc172add57b86c74cf9efe7dfe5c8
+      - name: Publish GitHub prerelease for the exact validated beta source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.9.3
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"
+          rc=$?
+          set -e
+          test "$rc" = 2
+          cat > /tmp/uu-release.md <<'NOTES'
+          ## Beta security and reliability maintenance update
+
+          Applies the independently reviewed stable security and data integrity fixes to the beta channel, retaining the beta search improvements.
+
+          - Reduces exposure of endpoint credentials, signed URLs and upstream diagnostics in logs and client error responses.
+          - Preserves aggregate reputation history while removing sensitive URL/message fields; prevents destructive writes when existing history cannot be loaded safely.
+          - Strengthens download job ID validation, category-scoped history cleanup and handling of contradictory submission or cancellation responses.
+          - Improves compatible concurrent direct NZB download sharing and protects against duplicate requests and rate-limit failures.
+          - Guards against repeated, empty and incorrect pagination responses.
+
+          ## Validation and limitations
+
+          The application revision passed independent security review and 140 automated tests, isolated OptiPlex Docker health/WebUI checks, and NAS startup and health checks with eight synced indexers. All 2,000 release, 336 group and nine indexer reputation record identities were retained during the NAS upgrade. No deliberate live search or grab was run as part of this upgrade validation. The versioned images passed automated tests and offline health/WebUI/version checks on both native architectures before publication.
+
+          Standalone SABnzbd has known limitations with multi-entry history removal and cancellation confirmation. Mixed Arr and direct download sharing requires further integration; live ARM64 integration remains untested.
+
+          Back up your configuration and reputation history before updating. Retain the previous image and backup for rollback. Existing logs and backups are not scrubbed by this update.
+
+          ```yaml
+          image: ghcr.io/sawdoctor/usenet-ultimate:v1.10.1-beta
+          ```
+
+          Available on linux/amd64 and linux/arm64. This is a prerelease; stable v1.9.3 and the stable latest image remain unchanged. The previous beta tag is retained.
+
+          Full changes: https://github.com/sawdoctor/Usenet-Ultimate/compare/v1.10.0-beta...v1.10.1-beta
+          NOTES
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "v$VERSION — Security and reliability" --prerelease --latest=false --notes-file /tmp/uu-release.md
