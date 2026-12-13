@@ -18,11 +18,15 @@
  * Each group uses the appropriate endpoint and parameters.
  */
 
-import axios from 'axios';
-import { recordTransport, recordPaginationUncertain } from '../routes/searchTransportEvidence.js';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { createHash } from 'node:crypto';
+import { SearchSingleFlight } from '../parsers/searchSingleFlight.js';
+import { managerAccount, managerUntil, noteManagerRefusal, prowlarrIndexerAccount, isProwlarrIndexerSuspension } from './prowlarrCooldown.js';
+import { recordTransport, recordPaginationUncertain, recordOrchestrationFailure, recordRawReuse } from '../routes/searchTransportEvidence.js';
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
+import { initialPage, nextPage, newPage } from '../parsers/paginationGuard.js';
 import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
 import { config } from '../config/index.js';
@@ -62,6 +66,14 @@ function validateIdResults<T extends { title: string }>(
   return filtered;
 }
 
+// Ambiguous refusals conservatively pause the whole manager. Only recognised
+// Prowlarr per-indexer suspensions can be scoped to that indexer.
+
+class ProwlarrSuppressed extends Error {}
+
+type ManagerResult = NZBSearchResult & { indexerName: string };
+const managerFlights = new SearchSingleFlight<{ results: ManagerResult[]; observedAtMs: number; timedOut: boolean }>();
+
 export class ProwlarrSearcher {
   private timedOut = false;
 
@@ -72,6 +84,72 @@ export class ProwlarrSearcher {
     private timeoutEnabled: boolean = true,
     private timeoutSeconds: number = DEFAULT_INDEXER_TIMEOUT_SECONDS,
   ) {}
+
+  private async requestSearch(url: string, options: AxiosRequestConfig, indexerId?: string) {
+    const key = managerAccount(this.url, this.apiKey);
+    const indexerKey = indexerId === undefined ? undefined : prowlarrIndexerAccount(key, indexerId);
+    const managerBlocked = managerUntil(key) !== undefined;
+    if (managerBlocked || (indexerKey !== undefined && managerUntil(indexerKey) !== undefined)) {
+      this.timedOut = true;
+      recordOrchestrationFailure();
+      throw new ProwlarrSuppressed(managerBlocked
+        ? 'Prowlarr search suppressed during manager cooldown'
+        : 'Prowlarr search suppressed during indexer cooldown');
+    }
+    const noteRefusal = (status: number | undefined, body: unknown, retryAfter: unknown) => {
+      // Only a recognised Prowlarr-generated suspension/quota response is
+      // indexer-specific. An ambiguous refusal still protects the manager.
+      const scoped = indexerKey !== undefined && isProwlarrIndexerSuspension(status, body);
+      if (!noteManagerRefusal(scoped ? indexerKey! : key, status, body, retryAfter)) return undefined;
+      this.timedOut = true;
+      return scoped ? 'indexer' : 'manager';
+    };
+    const start = performance.now();
+    let status: number | undefined;
+    try {
+      let response;
+      try {
+        response = await axios.get(url, options);
+      } catch (error) {
+        if (axios.isAxiosError(error)) {
+          status = error.response?.status;
+          const scope = noteRefusal(status, error.response?.data, error.response?.headers?.['retry-after']);
+          if (scope) throw new Error(`Prowlarr rate-limit refusal; ${scope} cooldown started`);
+        }
+        throw error;
+      }
+      status = response.status;
+      const scope = noteRefusal(status, response.data, response.headers?.['retry-after']);
+      if (scope) throw new Error(`Prowlarr rate-limit refusal; ${scope} cooldown started`);
+      return response;
+    } finally {
+      // Never log URL, headers or query parameters here.
+      console.log(`Prowlarr timing: ${indexerId === undefined ? 'aggregate' : 'indexer=' + indexerId} status=${status ?? 'error'} elapsedMs=${Math.round(performance.now()-start)}`);
+    }
+  }
+
+  /** Share only identical in-flight manager work, never settled responses. */
+  private async coalesceSearch(identity: unknown[], run: () => Promise<ManagerResult[]>): Promise<ManagerResult[]> {
+    const key = createHash('sha256').update(JSON.stringify([
+      'prowlarr-search-v1', this.url, this.apiKey, this.getTimeoutMs() ?? null, identity,
+    ])).digest('hex');
+    try {
+      const delivery = await managerFlights.run(key, async () => {
+        const observedAtMs = Date.now();
+        const results = await run();
+        return { results, observedAtMs, timedOut: this.timedOut };
+      });
+      if (delivery.delivery === 'coalesced') {
+        recordRawReuse('coalesced', delivery.value.observedAtMs);
+      }
+      if (delivery.value.timedOut) this.timedOut = true;
+      return delivery.value.results;
+    } catch {
+      this.timedOut = true;
+      recordOrchestrationFailure();
+      return [];
+    }
+  }
 
   private getTimeoutMs(): number | undefined {
     if (!this.timeoutEnabled) return undefined;
@@ -543,7 +621,7 @@ export class ProwlarrSearcher {
       if (result.status === 'fulfilled') {
         console.log(`🧪 SEASON TRACE: task ${index + 1} fulfilled with ${result.value.length} result(s)`);
       } else {
-        console.error(`🧪 SEASON TRACE: task ${index + 1} rejected:`, result.reason);
+        console.error(`🧪 SEASON TRACE: task ${index + 1} rejected (details withheld)`);
       }
     });
 
@@ -692,6 +770,19 @@ export class ProwlarrSearcher {
     categories: string[],
     paginationOverride?: { enabled: boolean; additionalPages: number },
   ): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
+    const pagination = {
+      enabled: paginationOverride?.enabled ?? this.getGlobalPagination(),
+      additionalPages: paginationOverride?.additionalPages ?? this.getGlobalAdditionalPages(),
+    };
+    return this.coalesceSearch(['aggregate', indexerIds, type, query, categories, pagination, userAgent],
+      () => this.doAggregateSearchLive(indexerIds, type, query, categories, pagination, userAgent));
+  }
+
+  private async doAggregateSearchLive(
+    indexerIds: string[], type: string, query: string, categories: string[],
+    paginationOverride: { enabled: boolean; additionalPages: number }, userAgent: string,
+  ): Promise<ManagerResult[]> {
     try {
       const params = new URLSearchParams();
       for (const id of indexerIds) params.append('indexerIds', id);
@@ -702,19 +793,18 @@ export class ProwlarrSearcher {
       params.set('offset', '0');
 
       const searchUrl = `${this.url}/api/v1/search?${params.toString()}`;
-      const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
       slog(`📤 Prowlarr aggregate: /api/v1/search`);
       slog(`   type=${type} query="${query}" indexerIds=[${indexerIds.join(',')}] categories=[${categories.join(',')}]`);
 
-      const response = await axios.get(searchUrl, {
+      const response = await this.requestSearch(searchUrl, {
         headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
         timeout: this.getTimeoutMs(),
       });
 
       if (!Array.isArray(response.data)) {
         recordTransport('aggregate','failed');
-        slog(`   ⚠️  Non-array response: ${typeof response.data === 'string' ? response.data.substring(0, 200) : typeof response.data}`);
+        slog(`   ⚠️  Non-array response: HTTP ${response.status}, type=${typeof response.data}`);
         return [];
       }
 
@@ -735,7 +825,7 @@ export class ProwlarrSearcher {
       const paginationEnabled = paginationOverride?.enabled ?? this.getGlobalPagination();
       const extraPages = paginationOverride?.additionalPages ?? this.getGlobalAdditionalPages();
       if (results.length >= 100) recordPaginationUncertain();
-      if (paginationEnabled && results.length >= 100) {
+      if (paginationEnabled && results.length >= 100 && newPage([],results)) {
         for (let page = 2; page <= extraPages + 1; page++) {
           const offset = (page - 1) * 100;
           slog(`   📄 Fetching page ${page} (offset ${offset})...`);
@@ -743,7 +833,7 @@ export class ProwlarrSearcher {
             const pageParams = new URLSearchParams(params);
             pageParams.set('offset', offset.toString());
             const pageUrl = `${this.url}/api/v1/search?${pageParams.toString()}`;
-            const pageResp = await axios.get(pageUrl, {
+            const pageResp = await this.requestSearch(pageUrl, {
               headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
               timeout: this.getTimeoutMs(),
             });
@@ -759,16 +849,18 @@ export class ProwlarrSearcher {
               attributes: {},
               indexerName: item.indexer || 'Unknown',
             }));
+            if (!newPage(results,pageResults)) { recordPaginationUncertain(); break; }
             results.push(...pageResults);
             slog(`   📄 Page ${page}: +${pageResults.length} (total so far: ${results.length})`);
             if (pageResp.data.length < 100) break; // Last page
           } catch (pageError: any) {
-            recordTransport('aggregate','failed');
+            recordPaginationUncertain();
+            if (!(pageError instanceof ProwlarrSuppressed)) recordTransport('aggregate','failed');
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  Prowlarr pagination page ${page} timed out after ${this.timeoutSeconds}s`);
             } else {
-              slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+              slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             }
             break;
           }
@@ -781,13 +873,13 @@ export class ProwlarrSearcher {
         this.timedOut = true;
         slog(`⏱️  Prowlarr request timed out after ${this.timeoutSeconds}s`);
       }
+      if (error instanceof ProwlarrSuppressed) return [];
       recordTransport('aggregate','failed');
       console.error(`❌ Prowlarr aggregate search error:`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
-        console.error(`   Data:`, typeof error.response.data === 'string' ? error.response.data.substring(0, 200) : JSON.stringify(error.response.data).substring(0, 200));
       } else {
-        console.error(`   ${error.message}`);
+        console.error('   Transport error (details withheld)');
       }
       return [];
     }
@@ -805,18 +897,31 @@ export class ProwlarrSearcher {
     paginationOverride?: { enabled: boolean; additionalPages: number },
     method?: string,
   ): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
+    const indexer = this.indexers.find(i => i.id === indexerId);
+    const pagination = {
+      enabled: paginationOverride?.enabled ?? (indexer?.pagination === true),
+      additionalPages: paginationOverride?.additionalPages ?? (indexer?.additionalPages ?? 3),
+    };
+    return this.coalesceSearch(['id', indexerId, indexerName, params, pagination, userAgent, method ?? null],
+      () => this.doNewznabSearchLive(indexerId, indexerName, params, pagination, method, userAgent));
+  }
+
+  private async doNewznabSearchLive(
+    indexerId: string, indexerName: string, params: NewznabParams,
+    paginationOverride: { enabled: boolean; additionalPages: number }, method: string | undefined, userAgent: string,
+  ): Promise<ManagerResult[]> {
     try {
       const searchUrl = `${this.url}/api/v1/indexer/${indexerId}/newznab`;
-      const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
       slog(`📤 Prowlarr newznab: /api/v1/indexer/${indexerId}/newznab`);
       slog(`   Params: ${JSON.stringify(params)}`);
 
-      const response = await axios.get(searchUrl, {
+      const response = await this.requestSearch(searchUrl, {
         params,
         headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
         timeout: this.getTimeoutMs(),
-      });
+      }, indexerId);
 
       const rawData = typeof response.data === 'string' ? response.data : '';
 
@@ -825,16 +930,17 @@ export class ProwlarrSearcher {
         recordTransport('perIndexer','failed');
         const errorMatch = rawData.match(/<error\s+code="(\d+)"\s+description="([^"]+)"/);
         if (errorMatch) {
-          console.error(`   ⚠️  Newznab error: code=${errorMatch[1]} "${errorMatch[2]}"`);
+          console.error(`   ⚠️  Newznab error: code=${errorMatch[1]}`);
         } else {
-          console.error(`   ⚠️  Newznab error response:`, rawData.substring(0, 300));
+          console.error('   ⚠️  Newznab error response (details withheld)');
         }
         return [];
       }
 
-      const { results, total, validFeed } = await parseNewznabXmlWithMeta(rawData);
+      const firstPage = await parseNewznabXmlWithMeta(rawData);
+      const { results, total, validFeed } = firstPage;
       recordTransport('perIndexer',validFeed ? (results.length ? 'nonempty' : 'empty') : 'failed');
-      if (!validFeed || total === undefined || results.length < total) recordPaginationUncertain();
+      if (!initialPage(firstPage) || total !== results.length) recordPaginationUncertain();
       const methodLabel = method ? `[${method}] ` : '';
       slog(`   📥 ${methodLabel}${indexerName} returned ${results.length} results${total ? ` (total: ${total})` : ''}`);
 
@@ -842,29 +948,30 @@ export class ProwlarrSearcher {
       const indexer = this.indexers.find(i => i.id === indexerId);
       const paginationEnabled = paginationOverride?.enabled ?? (indexer?.pagination === true);
       const extraPages = paginationOverride?.additionalPages ?? (indexer?.additionalPages ?? 3);
-      if (paginationEnabled && total && results.length < total) {
+      if (paginationEnabled && total && results.length < total && initialPage(firstPage)) {
         let currentOffset = results.length;
         for (let page = 2; page <= extraPages + 1 && currentOffset < total; page++) {
           slog(`   📄 Fetching page ${page} (offset ${currentOffset})...`);
           try {
-            const pageResp = await axios.get(searchUrl, {
+            const pageResp = await this.requestSearch(searchUrl, {
               params: { ...params, offset: currentOffset },
               headers: { 'X-Api-Key': this.apiKey, 'User-Agent': userAgent },
               timeout: this.getTimeoutMs(),
-            });
+            }, indexerId);
             const pageData = await parseNewznabXmlWithMeta(typeof pageResp.data === 'string' ? pageResp.data : '');
             recordTransport('perIndexer',pageData.validFeed ? (pageData.results.length ? 'nonempty' : 'empty') : 'failed');
-            if (pageData.results.length === 0) break;
+            if (!nextPage(results,pageData,total,currentOffset)) { recordPaginationUncertain(); break; }
             results.push(...pageData.results);
             currentOffset += pageData.results.length;
             slog(`   📄 Page ${page}: +${pageData.results.length} (total so far: ${results.length})`);
           } catch (pageError: any) {
-            recordTransport('perIndexer','failed');
+            recordPaginationUncertain();
+            if (!(pageError instanceof ProwlarrSuppressed)) recordTransport('perIndexer','failed');
             if (pageError.code === 'ECONNABORTED') {
               this.timedOut = true;
               slog(`⏱️  Prowlarr pagination page ${page} timed out after ${this.timeoutSeconds}s (${indexerName})`);
             } else {
-              slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+              slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             }
             break;
           }
@@ -876,13 +983,13 @@ export class ProwlarrSearcher {
       if (error.code === 'ECONNABORTED') {
         slog(`⏱️  Prowlarr request for ${indexerName} timed out after ${this.timeoutSeconds}s`);
       }
+      if (error instanceof ProwlarrSuppressed) return [];
       recordTransport('perIndexer','failed');
       console.error(`❌ Prowlarr newznab search error (${indexerName}):`);
       if (error.response) {
         console.error(`   Status: ${error.response.status}`);
-        console.error(`   Data:`, typeof error.response.data === 'string' ? error.response.data.substring(0, 200) : JSON.stringify(error.response.data).substring(0, 200));
       } else {
-        console.error(`   ${error.message}`);
+        console.error('   Transport error (details withheld)');
       }
       return [];
     }

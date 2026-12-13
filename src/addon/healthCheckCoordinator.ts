@@ -10,88 +10,24 @@
  */
 
 import { config } from '../config/index.js';
+import { AutoQueueGuard } from './autoQueueGuard.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { performBatchHealthChecks, type HealthCheckResult, type HealthCheckOptions } from '../health/index.js';
 import { requestContext } from '../requestContext.js';
 import { buildStreamFilename } from '../parsers/metadataParsers.js';
-import { checkNzbLibrary } from '../nzbdav/videoDiscovery.js';
+import { markLibraryHits } from './libraryMarking.js';
 import { isDeadNzbByUrl, addDeadNzbByUrl, saveCacheToDisk } from '../nzbdav/streamCache.js';
 import { encodeTileEnvelope, toContentType } from '../nzbdav/redirectHelpers.js';
-import { buildEpisodePattern, buildDateEpisodePattern } from '../nzbdav/utils.js';
+import { buildEpisodePattern } from '../nzbdav/utils.js';
 import { getTvAllowMultiEpisode } from '../config/accessors.js';
 import type { NZBDavConfig } from '../nzbdav/types.js';
 
 // Internal self-requests (auto-queue) hit localhost directly to avoid
 // cross-origin redirect errors from reverse proxies / external BASE_URL.
+const autoQueueGuard = new AutoQueueGuard();
 const SELF_URL = `http://localhost:${process.env.PORT || 1337}`;
 
-/**
- * Mark candidates that already exist in the NZBDav library by calling
- * checkNzbLibrary in parallel. Skips entries already in healthResults so
- * concurrent callers (libraryPreCheck + displayLibraryInResults) don't
- * double-probe the same URL. Library hits are tagged
- * `{status:'verified', message:'Library', playable:true}` so the existing
- * streamBuilder maps them to the 📚 status badge. Returns the hit count.
- */
-export async function markLibraryHits(
-  candidates: any[],
-  healthResults: Map<string, HealthCheckResult>,
-  nzbdavConfig: NZBDavConfig,
-  episodePattern: string | undefined,
-  contentType: 'movie' | 'series',
-  episodesInSeason: number | undefined,
-  episodeAired?: string,
-): Promise<number> {
-  // Re-check entries whose existing health entry is a Library tag — the file
-  // may have been deleted from WebDAV since the cached search ran, so trusting
-  // the prior `Library` verdict on cache hit leaves a stale 📚 icon on tiles
-  // pointing at files that no longer exist. Non-library health results
-  // (NNTP/Zyclops verdicts) are stable; skip those.
-  const unchecked = candidates.filter(r => {
-    const h = healthResults.get(r.link);
-    return !h || h.message === 'Library';
-  });
-  if (unchecked.length === 0) return 0;
-  // Pass 2 fallback: daily/talk-show files in the library are date-named, so
-  // SxxExx-only matching misses them. When the search context carries an
-  // aired date, fall back to a date-pattern check after Pass 1 returns null.
-  // Mirrors the search-side alias-fallback gate.
-  const datePattern = buildDateEpisodePattern(episodeAired);
-  let hits = 0;
-  await Promise.all(unchecked.map(async (r) => {
-    try {
-      let result = await checkNzbLibrary(
-        r.title, nzbdavConfig, episodePattern, contentType, episodesInSeason, '', true,
-      );
-      if (!result && datePattern) {
-        result = await checkNzbLibrary(
-          r.title, nzbdavConfig, datePattern, contentType, episodesInSeason, '', true,
-        );
-      }
-      if (result) {
-        healthResults.set(r.link, { status: 'verified', message: 'Library', playable: true });
-        // Local flag consumed by sortResults' preferLibraryResults tier-zero
-        // comparator. Mutating the result here keeps the sort phase from needing
-        // to thread the healthResults Map through its signature.
-        r.inLibrary = true;
-        hits++;
-      } else if (r.inLibrary) {
-        // Was in the library on the prior run but isn't now (file deleted via
-        // the delete tile, manually removed from WebDAV, etc). Clear the stale
-        // flag and drop the cached Library health entry so downstream sort and
-        // streamBuilder stop painting the 📚 badge.
-        r.inLibrary = false;
-        if (healthResults.get(r.link)?.message === 'Library') {
-          healthResults.delete(r.link);
-        }
-      }
-    } catch {
-      // Non-fatal — checkNzbLibrary only re-throws errors flagged isNzbdavFailure;
-      // transient WebDAV blips don't break the search response.
-    }
-  }));
-  return hits;
-}
+export { markLibraryHits };
 
 export interface HealthCheckContext {
   allResults: any[];
@@ -567,9 +503,8 @@ export function autoQueueToNzbdav(
   // category correctly for auto-queued submits.
   const ty = toContentType(type);
 
-  const sendToNzbdav = (result: any, reason: string) => {
+  const sendToNzbdav = async (result: any, reason: string): Promise<void> => {
     try {
-      console.log(`🚀 Auto-queueing (${reason}): ${result.title}`);
       const autoManifestKey = requestContext.getStore()?.manifestKey || '';
 
       // For EasyNews NZB mode, construct the NZB proxy URL instead of using easynews:// link
@@ -600,7 +535,13 @@ export function autoQueueToNzbdav(
         } : {}),
       });
       const proxyUrl = `${SELF_URL}/${autoManifestKey}/nzbdav/stream/${encodeURIComponent(streamFilename || result.title || 'stream')}?t=${tileT}&auto=true`;
-      fetch(proxyUrl, { redirect: 'manual' }).catch(err => console.error('❌ Auto-queue failed:', err));
+      await autoQueueGuard.run(proxyUrl, async () => {
+        console.log(`🚀 Auto-queueing (${reason}): ${result.title}`);
+        const response = await fetch(proxyUrl, { redirect: 'manual', signal: AbortSignal.timeout(120_000) });
+        // The internal route may return a redirect. Do not follow it or
+        // retry an ambiguous response that may already have submitted work.
+        await response.body?.cancel();
+      });
     } catch (error) {
       console.error('❌ Auto-queue to NZBDav failed:', error);
     }
@@ -634,7 +575,7 @@ export function autoQueueToNzbdav(
       // Serialize submissions — NZBDav's database chokes on concurrent inserts
       (async () => {
         for (let i = 0; i < verified.length; i++) {
-          sendToNzbdav(verified[i], `verified ${i + 1}/${verified.length}`);
+          await sendToNzbdav(verified[i], `verified ${i + 1}/${verified.length}`);
           if (i < verified.length - 1) await new Promise(r => setTimeout(r, 250));
         }
       })();
@@ -643,7 +584,7 @@ export function autoQueueToNzbdav(
     // mode === 'top'
     const firstVerified = allResults.find(isEligible);
     if (firstVerified) {
-      sendToNzbdav(firstVerified, 'verified');
+      void sendToNzbdav(firstVerified, 'verified');
     }
   }
 }

@@ -11,7 +11,7 @@ import * as tls from 'tls';
 import { downloadArchiveHeader, inspectArchive, hasVideoContent, download7zEndMetadata } from '../archive/index.js';
 import type { UsenetProvider } from '../types.js';
 import type { HealthCheckResult, HealthCheckOptions } from './types.js';
-import { downloadAndParseNzb, CircuitChangedError } from './nzbParser.js';
+import { downloadAndParseNzb, parseNzbXml, CircuitChangedError } from './nzbParser.js';
 import { extractFilename, isVideoFile, isCompressedArchive, getVideoContainerType, getContainerFromArchiveFiles, isDiscImageFile, archiveContainsDiscImage } from './fileClassifier.js';
 import { classifyNzbFiles } from './nzbParser.js';
 import { findFirstArchivePart, selectMultiPartSamples, collectAllArchiveSegments } from './archiveGrouper.js';
@@ -35,23 +35,21 @@ export async function performHealthCheck(
   pool?: NntpConnectionPool,
   indexerName?: string,
   searchExitIp?: string,
-  onCircuitAbort?: () => void
+  onCircuitAbort?: () => void,
+  alreadyFetchedXml?: string,
 ): Promise<HealthCheckResult> {
   // Create a short label for log lines so parallel checks can be distinguished
   // Updated after NZB parsing to use the actual content base name
-  let nzbLabel = (() => {
-    try {
-      const url = new URL(nzbUrl);
-      const path = url.pathname.split('/').filter(Boolean).pop() || url.hostname;
-      return path.replace(/\.nzb$/i, '').substring(0, 30);
-    } catch { return nzbUrl.substring(0, 30); }
-  })();
+  let nzbLabel = 'NZB';
   const log = (msg: string) => console.log(`  [${nzbLabel}] ${msg}`);
   const warn = (msg: string) => console.warn(`  [${nzbLabel}] ${msg}`);
 
   try {
-    // Download and parse NZB
-    const { files, password } = await downloadAndParseNzb(nzbUrl, userAgent, indexerName, searchExitIp);
+    // Selected grabs already hold the exact NZB. Never consult the cache or
+    // fetch a second time for that path, even if the XML is empty/malformed.
+    const { files, password } = alreadyFetchedXml !== undefined
+      ? await parseNzbXml(alreadyFetchedXml, nzbUrl)
+      : await downloadAndParseNzb(nzbUrl, userAgent, indexerName, searchExitIp);
 
     if (files.length === 0) {
       return {
@@ -194,7 +192,7 @@ export async function performHealthCheck(
                 try { endSocket.destroy(); } catch {}
                 endSocket = undefined;
               }
-              warn(`[7z] End metadata fetch failed: ${(err as Error).message}`);
+              warn(`[7z] End metadata fetch failed: [details withheld]`);
             }
           }
 
@@ -251,7 +249,7 @@ export async function performHealthCheck(
 
           break; // Inspection succeeded — stop trying providers
         } catch (err) {
-          warn(`⚠️ Archive inspection failed (${inspectionProvider.name}): ${(err as Error).message}`);
+          warn(`⚠️ Archive inspection failed (${inspectionProvider.name}): [details withheld]`);
         }
       }
     }
@@ -435,12 +433,26 @@ export async function performHealthCheck(
         playable: false
       };
     }
-    const errorMsg = (error as Error).message;
-    console.error(`❌ Health check error for ${nzbUrl.substring(0, 100)}:`, errorMsg);
+    console.error('❌ Health check failed (upstream details withheld)');
     return {
       status: 'error',
-      message: `Check failed: ${errorMsg}`,
+      message: 'Check failed: upstream or parsing error',
       playable: false
     };
   }
+}
+
+/** Verify the exact selected NZB already in hand. No additional HTTP fetch. */
+export async function performHealthCheckFromPayload(
+  nzbUrl: string,
+  nzbXml: string,
+  providers: UsenetProvider[],
+  options: HealthCheckOptions,
+): Promise<HealthCheckResult> {
+  // Runtime guard: missing bytes must not accidentally fall back to download.
+  if (typeof nzbXml !== 'string' || nzbXml.length === 0) {
+    return { status: 'error', message: 'Selected NZB payload unavailable', playable: false };
+  }
+  return performHealthCheck(nzbUrl, providers, '', options, undefined, undefined,
+    undefined, undefined, nzbXml);
 }

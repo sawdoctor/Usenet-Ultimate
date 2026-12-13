@@ -69,7 +69,7 @@ export function createEasynewsProxyRoutes(deps: EasynewsProxyDeps): Router {
         if (location && (resolveResp.status === 301 || resolveResp.status === 302 || resolveResp.status === 303 || resolveResp.status === 307)) {
           // Destroy the response stream since we only needed the redirect
           resolveResp.data.destroy();
-          console.log(`\u{1F517} EasyNews CDN redirect: ${location.substring(0, 60)}...`);
+          console.log(`\u{1F517} EasyNews CDN redirect`);
           return res.redirect(302, location);
         }
 
@@ -83,12 +83,12 @@ export function createEasynewsProxyRoutes(deps: EasynewsProxyDeps): Router {
         if (err.response?.status === 301 || err.response?.status === 302 || err.response?.status === 303 || err.response?.status === 307) {
           const location = err.response.headers.location;
           if (location) {
-            console.log(`\u{1F517} EasyNews CDN redirect (from error): ${location.substring(0, 60)}...`);
+            console.log(`\u{1F517} EasyNews CDN redirect (from error)`);
             return res.redirect(302, location);
           }
         }
         // Fallback: proxy through server with auth (never expose auth-required URL)
-        console.warn(`\u26A0\uFE0F  EasyNews resolve fallback for ${hash}: ${err.message}`);
+        console.warn(`\u26A0\uFE0F  EasyNews resolve fallback (details withheld)`);
         const streamResp = await axios.get(directUrl, {
           headers: {
             Authorization: authHeader,
@@ -104,7 +104,7 @@ export function createEasynewsProxyRoutes(deps: EasynewsProxyDeps): Router {
         streamResp.data.pipe(res);
       }
     } catch (error: any) {
-      console.error('\u274C EasyNews resolve error:', error.message);
+      console.error('\u274C EasyNews resolve error (details withheld)');
       if (!res.headersSent) {
         res.status(502).json({ error: 'Failed to resolve EasyNews download' });
       }
@@ -158,9 +158,9 @@ export function createEasynewsProxyRoutes(deps: EasynewsProxyDeps): Router {
       const trackedTitle = filename?.trim() || '(untitled)';
       trackGrab('EasyNews', trackedTitle);
     } catch (error: any) {
-      console.error('\u274C EasyNews NZB download error:', error.message);
+      console.error('\u274C EasyNews NZB download error (details withheld)');
       if (error.response) {
-        console.error(`   Status: ${error.response.status}, Body: ${Buffer.from(error.response.data || '').toString().substring(0, 200)}`);
+        console.error(`   Status: ${error.response.status}`);
       }
       res.status(500).json({ error: 'Failed to download EasyNews NZB' });
     }

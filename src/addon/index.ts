@@ -31,6 +31,7 @@ import { deduplicateAndPreFilter, applyUserFilters } from './resultProcessor.js'
 import { sortResults } from './sort.js';
 import { coordinateHealthChecks, autoMarkRemainingResults, autoQueueToNzbdav, markLibraryHits } from './healthCheckCoordinator.js';
 import { buildStreams } from './streamBuilder.js';
+import { addonIdentity } from './identity.js';
 import { isDeadNzbByUrl, isDeadNzb, getDeadCacheKey, consumeLibraryBypass } from '../nzbdav/streamCache.js';
 import { requestContext } from '../requestContext.js';
 import { parseAnimeId, resolveAnimeId } from '../anime/animeIdResolver.js';
@@ -50,9 +51,9 @@ export function clearSearchCache(): void {
 
 // Define addon manifest - tells Stremio what we support
 const manifest = {
-  id: 'com.usenetultimate.addon',
+  id: addonIdentity.id,
   version: APP_VERSION,
-  name: 'Usenet Ultimate',
+  name: addonIdentity.name,
   description: 'Search Usenet indexers and EasyNews for media content. Supports Newznab, Prowlarr, and NZBHydra with NZB health checking, quality-based sorting, and direct streaming via NZBDav or EasyNews.',
   logo: '/pwa-512x512.png',
   resources: ['stream'],           // We only provide streams

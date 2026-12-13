@@ -413,6 +413,22 @@ export async function checkLibraryVideoPath(
   return probeServable(config, videoPath, size, logPrefix, quiet);
 }
 
+// A failed or malformed listing is unknown, never an empty library.
+export async function listLibraryFolderNames(config: NZBDavConfig, contentType?: string): Promise<Set<string> | undefined> {
+  try {
+    const client = getWebdavClient(config);
+    const category = resolveCategory(config, contentType);
+    const items = await client.getDirectoryContents(`/content/${category}`, {
+      signal: AbortSignal.timeout(WEBDAV_REQUEST_TIMEOUT_MS),
+    }) as FileStat[];
+    if (!Array.isArray(items) || items.some(item => !item || typeof item.basename !== 'string' ||
+      (item.type !== 'file' && item.type !== 'directory'))) return undefined;
+    return new Set(items.filter(item => item.type === 'directory').map(item => item.basename));
+  } catch {
+    return undefined;
+  }
+}
+
 export async function checkNzbLibrary(
   title: string,
   config: NZBDavConfig,

@@ -21,16 +21,22 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { SearchEvidenceStore, identityKey, type SearchIdentity, type PipelineCounts } from './searchEvidence.js';
-import { config } from '../config/index.js';
+import { createHash } from 'node:crypto';
+import { SearchEvidenceStore, identityKey, type SearchIdentity } from './searchEvidence.js';
+import { config, configData } from '../config/index.js';
+import { arrPipelineKey, ArrPipelineFlights, reusedPipeline, type SearchSnapshot } from './arrPipelineFlight.js';
+import { fetchProwlarrRecent, RecentFeedUnavailable } from '../searchers/prowlarrRecent.js';
 import { resolveTitle } from '../addon/titleResolver.js';
 import { indexManagerSearch, easynewsSearch, type SearchContext } from '../addon/searchOrchestrator.js';
 import { deduplicateAndPreFilter, applyUserFilters } from '../addon/resultProcessor.js';
-import { performHealthCheck, getCachedNzbContent, cacheNzbContent, getNzbCacheStats, type HealthCheckResult } from '../health/index.js';
+import { getCachedNzbContent, cacheNzbContent, getNzbCacheStats, type HealthCheckResult } from '../health/index.js';
 import { parseNzbXml, classifyNzbFiles } from '../health/nzbParser.js';
+import { performHealthCheckFromPayload } from '../health/healthCheckPipeline.js';
 import { isDeadNzbByUrl, addDeadNzbByUrl, saveCacheToDisk } from '../nzbdav/streamCache.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import { SingleFlight } from '../utils/singleFlight.js';
+import { sharedNzbCooldown as selectedGrabCooldown } from './selectedGrabCooldown.js';
+import { rateLimitBackoffMs } from '../parsers/indexerBackoff.js';
 import { recordHealthCheck, recordPasswordEvidence, recordGrab, recordDeadCacheEvidence, getReputationData } from '../reputationTracker.js';
 import { trackGrab } from '../statsTracker.js';
 import { generateNewznabReference, verifyNewznabReference } from '../auth/auth.js';
@@ -143,10 +149,19 @@ function parsePubDate(raw: unknown): Date {
   return isNaN(d.getTime()) ? new Date() : d;
 }
 
+// Legacy IDs truncate the title/link bytes and can collide. Keep the migration
+// explicit: changing IDs can cause existing Arr RSS/history entries to be rediscovered.
+function releaseGuid(title: string, link: string, stable: boolean): string {
+  return stable
+    ? 'uu2-' + createHash('sha256').update(JSON.stringify([title, link])).digest('hex')
+    : Buffer.from(`${title}\n${link}`).toString('base64url').slice(0, 40);
+}
+
 function mapPipelineResults(
   results: any[],
   type: 'movie' | 'series',
   ctx: { imdbId?: string; tvdbId?: string; season?: number; episode?: number },
+  stableGuids: boolean,
 ): NewznabItem[] {
   const items: NewznabItem[] = [];
   const seen = new Set<string>();
@@ -154,7 +169,7 @@ function mapPipelineResults(
     const link: string | undefined = r?.link;
     if (!link || !/^https?:\/\//i.test(link)) continue; // EasyNews DDL-only entries lack an NZB link
     const title: string = r?.title || 'Unknown release';
-    const guid = Buffer.from(`${title}\n${link}`).toString('base64url').slice(0, 40);
+    const guid = releaseGuid(title, link, stableGuids);
     if (seen.has(guid)) continue;
     seen.add(guid);
     items.push({
@@ -187,28 +202,74 @@ function mapPipelineResults(
  * both open a download. Coalescing makes any concurrent request await the
  * single fetch already in progress.
  */
-const inflightNzbFetches = new SingleFlight<string, { buf: Buffer } | { error: string; status: number }>();
+type NzbFetchResult = { buf: Buffer } | { error: string; status: number; retryAfterSeconds?: number };
+const inflightNzbFetches = new SingleFlight<string, NzbFetchResult>();
 
-async function fetchNzbCoalesced(target: string): Promise<{ buf: Buffer } | { error: string; status: number }> {
-  return inflightNzbFetches.run(target, async (): Promise<{ buf: Buffer } | { error: string; status: number }> => {
+function grabCooldownResult(target: string): NzbFetchResult {
+  const now = Date.now();
+  const until = selectedGrabCooldown.until(target, now) ?? now + 60_000;
+  return { error: 'Selected NZB download temporarily unavailable', status: 503,
+    retryAfterSeconds: Math.max(1, Math.ceil((until - now) / 1000)) };
+}
+
+// Read only a bounded diagnostic prefix from an error response. Do not retain
+// the body or any signed URL in cooldown state or client-facing errors.
+async function errorPrefix(response: Awaited<ReturnType<typeof fetch>>): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (size < 8192) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = Buffer.from(value.subarray(0, 8192 - size));
+      chunks.push(bytes);
+      size += bytes.length;
+    }
+  } catch { /* the status and Retry-After header remain usable */ }
+  finally { try { await reader.cancel(); } catch { /* already closed */ } }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function fetchNzbCoalesced(target: string): Promise<NzbFetchResult> {
+  return inflightNzbFetches.run(target, async (): Promise<NzbFetchResult> => {
     try {
+      if (selectedGrabCooldown.until(target) !== undefined) return grabCooldownResult(target);
       const upstream = await fetch(target, {
         redirect: 'follow',
         signal: AbortSignal.timeout(120_000),
         headers: { Accept: 'application/x-nzb, application/xml, text/xml, */*', 'User-Agent': 'uu-newznab/1.0' },
       });
-      if (!upstream.ok) return { error: `Upstream returned ${upstream.status}`, status: 502 };
+      const retryAfter = upstream.headers.get('retry-after');
+      if (!upstream.ok) {
+        // Start a visible HTTP refusal cooldown before consuming any error body.
+        selectedGrabCooldown.failure(target, upstream.status, undefined, retryAfter, Date.now(), upstream.url);
+        const body = await errorPrefix(upstream);
+        selectedGrabCooldown.failure(target, upstream.status, body, retryAfter, Date.now(), upstream.url);
+        if (rateLimitBackoffMs(upstream.status, body, retryAfter) !== undefined) return grabCooldownResult(target);
+        return { error: `Upstream returned ${upstream.status}`, status: 502 };
+      }
       const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length === 0 || buf.length > NZB_MAX_BYTES) return { error: 'Upstream NZB empty or too large', status: 502 };
-      const head = buf.subarray(0, 512).toString('utf8').toLowerCase();
-      if (!head.includes('<nzb') && !head.includes('<?xml')) return { error: 'Upstream did not return an NZB', status: 502 };
-      // Cache before returning, so a joiner and every later retry are served
-      // from memory. Keyed on `target` — the same key the read above and
-      // nzbParser.ts use, so search, grab and retry share one entry.
-      try { cacheNzbContent(target, buf.toString('utf8')); } catch { /* noop — caching must never break a grab */ }
+      const head = buf.subarray(0, 8192).toString('utf8');
+      if (rateLimitBackoffMs(upstream.status, head, retryAfter) !== undefined) {
+        selectedGrabCooldown.failure(target, upstream.status, head, retryAfter, Date.now(), upstream.url);
+        return grabCooldownResult(target);
+      }
+      if (buf.length === 0 || buf.length > NZB_MAX_BYTES) {
+        selectedGrabCooldown.failure(target);
+        return { error: 'Upstream NZB empty or too large', status: 502 };
+      }
+      if (!/<nzb(?:\s|>)/i.test(head)) {
+        selectedGrabCooldown.failure(target);
+        return { error: 'Upstream did not return an NZB', status: 502 };
+      }
+      // Cache before returning, so a joiner and every later retry can reuse it.
+      try { cacheNzbContent(target, buf.toString('utf8')); } catch { /* cache must never break a grab */ }
       return { buf };
-    } catch (err) {
-      return { error: `NZB download failed: ${(err as Error)?.message || err}`, status: 502 };
+    } catch {
+      selectedGrabCooldown.failure(target);
+      return { error: 'NZB download failed', status: 502 };
     }
   }, () => {
     console.log(`\u{1F4E6} Newznab t=get: joining in-flight upstream fetch — no second download`);
@@ -249,7 +310,7 @@ async function inspectSelectedNzb(
   } catch (err) {
     // A malformed payload is not grounds for refusing the grab: the download
     // client is a better judge of that than a parse failure here.
-    console.warn(`\u{1F50E} Newznab t=get: could not parse NZB for inspection (${(err as Error)?.message || err}) — serving unparsed`);
+    console.warn(`\u{1F50E} Newznab t=get: could not parse NZB for inspection (details withheld) — serving unparsed`);
     return null;
   }
 
@@ -331,9 +392,9 @@ function lookupGrabIdentity(url: string): { title: string; indexer: string | nul
   return { title: hit.title, indexer: hit.indexer };
 }
 
-type SearchSnapshot = { at: number; results: any[]; evidence: PipelineCounts };
 const searchCache = new Map<string, SearchSnapshot>();
 const searchEvidence = new SearchEvidenceStore();
+const pipelineFlights = new ArrPipelineFlights();
 const SEARCH_CACHE_MS = 10 * 60 * 1000;
 
 /**
@@ -381,6 +442,7 @@ function hasFreshVerdict(url: string): boolean {
 
 async function verifySelectedGrab(
   target: string,
+  nzbXml: string,
   providers: any[],
   identity: { title: string; indexer: string | null } | null,
 ): Promise<HealthCheckResult> {
@@ -398,19 +460,16 @@ async function verifySelectedGrab(
   }
 
   const hc = (config as any).healthChecks;
-  const ua = (config as any).userAgents?.nzbDownload || getLatestVersions().chrome;
   return inflightSelectedHealthChecks.run(target, async () => {
-    const result = await performHealthCheck(
+    const result = await performHealthCheckFromPayload(
       target,
+      nzbXml,
       providers,
-      ua,
       {
         archiveInspection: hc?.archiveInspection ?? true,
         sampleCount: hc?.sampleCount === 7 ? 7 : 3,
         segmentChecks: true,
       },
-      undefined,
-      identity?.indexer || undefined,
     );
     const blocked = result.status === 'blocked';
 
@@ -444,20 +503,21 @@ async function verifySelectedGrab(
 
 async function selectedGrabBlockReason(
   target: string,
+  nzbXml: string,
   providers: any[],
   identity: { title: string; indexer: string | null } | null,
 ): Promise<string | null> {
   if (!(config as any).healthChecks?.enabled || providers.length === 0) return null;
   try {
-    const result = await verifySelectedGrab(target, providers, identity);
+    const result = await verifySelectedGrab(target, nzbXml, providers, identity);
     if (result.status === 'blocked') return result.message;
     if (result.status === 'error') {
-      console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB (${result.message})`);
+      console.warn(`\u{1FA7A} Newznab t=get: health check inconclusive — serving selected NZB`);
     } else {
-      console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status} — ${result.message}`);
+      console.log(`\u{1FA7A} Newznab t=get: selected NZB ${result.status}`);
     }
   } catch (err) {
-    console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (${(err as Error)?.message || err})`);
+    console.warn(`\u{1FA7A} Newznab t=get: health check failed unexpectedly — serving selected NZB (details withheld)`);
   }
   return null;
 }
@@ -469,9 +529,28 @@ async function pipelineSearch(
   season: number | undefined,
   episode: number | undefined,
 ): Promise<SearchSnapshot> {
-  const cacheKey = `${type}|${imdbId}|${tvdbId ?? ''}|${season ?? ''}|${episode ?? ''}`;
+  // The existing Arr route uses deployment-global search settings and signs
+  // each response separately. Share only the supported non-proxy Prowlarr
+  // path, under the exact identity and current stored configuration.
+  const share = config.indexManager === 'prowlarr' && config.proxyMode === 'disabled';
+  const cacheKey = share
+    ? arrPipelineKey([type, imdbId, tvdbId ?? null, season ?? null, episode ?? null], configData)
+    : `${type}|${imdbId}|${tvdbId ?? ''}|${season ?? ''}|${episode ?? ''}`;
   const hit = searchCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) return hit;
+  if (hit && Date.now() >= hit.at && Date.now() - hit.at < SEARCH_CACHE_MS) return share ? reusedPipeline(hit) : hit;
+  if (!share) return executePipeline(cacheKey, type, imdbId, tvdbId, season, episode);
+  return pipelineFlights.run(cacheKey, () =>
+    executePipeline(cacheKey, type, imdbId, tvdbId, season, episode));
+}
+
+async function executePipeline(
+  cacheKey: string,
+  type: 'movie' | 'series',
+  imdbId: string,
+  tvdbId: string | undefined,
+  season: number | undefined,
+  episode: number | undefined,
+): Promise<SearchSnapshot> {
   const tvdbIdFromRequest = tvdbId ? parseInt(tvdbId, 10) : undefined;
   const titleInfo = await resolveTitle(type, imdbId, season, episode, tvdbIdFromRequest);
 
@@ -581,18 +660,9 @@ function findCachedResultByUrl(url: string): { title: string; indexer: string | 
 // RSS passthrough via Prowlarr (recent releases — the piece Stremio can't do)
 // ---------------------------------------------------------------------------
 
-async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
+async function prowlarrRecent(categories: number[], stableGuids: boolean): Promise<NewznabItem[]> {
   if (config.indexManager !== 'prowlarr' || !config.prowlarrUrl || !config.prowlarrApiKey) return [];
-  const base = String(config.prowlarrUrl).replace(/\/+$/, '');
-  const params = new URLSearchParams({ query: '', type: 'search', limit: String(RSS_LIMIT), offset: '0' });
-  for (const c of categories) params.append('categories', String(c));
-  const resp = await fetch(`${base}/api/v1/search?${params.toString()}`, {
-    headers: { 'X-Api-Key': String(config.prowlarrApiKey), Accept: 'application/json' },
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!resp.ok) throw new Error(`Prowlarr responded ${resp.status}`);
-  const data = await resp.json() as any[];
-  if (!Array.isArray(data)) return [];
+  const data = await fetchProwlarrRecent(String(config.prowlarrUrl), String(config.prowlarrApiKey), categories, RSS_LIMIT);
 
   const items: NewznabItem[] = [];
   for (const r of data) {
@@ -604,7 +674,7 @@ async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
     const isMovie = catIds.some((c) => c >= 2000 && c < 3000);
     items.push({
       title,
-      guid: Buffer.from(`${title}\n${link}`).toString('base64url').slice(0, 40),
+      guid: releaseGuid(title, link, stableGuids),
       nzbUrl: link,
       size: Number(r?.size) || 0,
       pubDate: parsePubDate(r?.publishDate),
@@ -613,7 +683,13 @@ async function prowlarrRecent(categories: number[]): Promise<NewznabItem[]> {
     });
   }
   items.sort((a, b) => b.pubDate.getTime() - a.pubDate.getTime());
-  return items.slice(0, RSS_LIMIT);
+  if (!stableGuids) return items.slice(0, RSS_LIMIT);
+  const seen = new Set<string>();
+  return items.filter(item => {
+    if (seen.has(item.guid)) return false;
+    seen.add(item.guid);
+    return true;
+  }).slice(0, RSS_LIMIT);
 }
 
 // ---------------------------------------------------------------------------
@@ -645,8 +721,10 @@ function pageItems(items: NewznabItem[], req: Request): { page: NewznabItem[]; o
   return { page: items.slice(offset, offset + limit), offset };
 }
 
-export function createNewznabRoutes(): Router {
+export function createNewznabRoutes(searchPipeline: typeof pipelineSearch = pipelineSearch): Router {
   const router = Router({ mergeParams: true });
+  // Freeze identity policy for this router's lifetime, not per request.
+  const stableGuids = envFlag('UU_NEWZNAB_STABLE_GUIDS', false);
 
   router.get('/api', async (req: Request, res: Response) => {
     const t = String(req.query.t ?? '').toLowerCase();
@@ -702,13 +780,13 @@ export function createNewznabRoutes(): Router {
           console.log(`\u{1F4E6} Newznab t=get: payload cache HIT (${cachedNzb.length} bytes) — no upstream fetch`);
           const reject = await inspectSelectedNzb(cachedNzb, target, grabIdentity);
           if (reject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${reject}`);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${reject}`);
             return errorXml(res, 300, `Release rejected on inspection: ${reject}`, 404);
           }
-          const healthReject = await selectedGrabBlockReason(target, hcProviders, grabIdentity);
+          const healthReject = await selectedGrabBlockReason(target, cachedNzb, hcProviders, grabIdentity);
           if (healthReject) {
-            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
-            return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
+            console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — health check blocked`);
+            return errorXml(res, 300, 'Release rejected by health checks', 404);
           }
           recordDeliveredGrab();
           res.status(200).setHeader('Content-Type', 'application/x-nzb');
@@ -718,19 +796,22 @@ export function createNewznabRoutes(): Router {
         }
         console.log(`\u{1F4E6} Newznab t=get: payload cache MISS — fetching upstream`);
         const fetched = await fetchNzbCoalesced(target);
-        if ('error' in fetched) return errorXml(res, 300, fetched.error, fetched.status);
+        if ('error' in fetched) {
+          if (fetched.retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(fetched.retryAfterSeconds));
+          return errorXml(res, 300, fetched.error, fetched.status);
+        }
         const buf = fetched.buf;
         // Inspect the payload we just fetched. Coalesced joiners each inspect
         // the shared buffer — parsing is local, so this costs no extra request.
         const rejectFresh = await inspectSelectedNzb(buf.toString('utf8'), target, grabIdentity);
         if (rejectFresh) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${rejectFresh}`);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — ${rejectFresh}`);
           return errorXml(res, 300, `Release rejected on inspection: ${rejectFresh}`, 404);
         }
-        const healthReject = await selectedGrabBlockReason(target, hcProviders, grabIdentity);
+        const healthReject = await selectedGrabBlockReason(target, buf.toString('utf8'), hcProviders, grabIdentity);
         if (healthReject) {
-          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || target.slice(0, 60)}" — ${healthReject}`);
-          return errorXml(res, 300, `Release rejected by health checks: ${healthReject}`, 404);
+          console.log(`\u{1F6AB} Newznab t=get: refusing "${grabIdentity?.title || 'uncorrelated release'}" — health check blocked`);
+          return errorXml(res, 300, 'Release rejected by health checks', 404);
         }
         recordDeliveredGrab();
         res.status(200)
@@ -750,7 +831,7 @@ export function createNewznabRoutes(): Router {
 
         // True RSS poll: no ids, no season, no text query — Sonarr's periodic feed sync.
         if (!imdbId && !tvdbId && season === undefined && !qParam) {
-          const items = await prowlarrRecent([5000]);
+          const items = await prowlarrRecent([5000], stableGuids);
           const { page, offset } = pageItems(items, req);
           return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
         }
@@ -767,10 +848,14 @@ export function createNewznabRoutes(): Router {
           return xml(res, itemsXml([], baseUrl, manifestKey));
         }
 
-        const snapshot = await pipelineSearch('series', imdbId, tvdbId, season, episode);
-        const items = mapPipelineResults(snapshot.results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode });
+        const snapshot = await searchPipeline('series', imdbId, tvdbId, season, episode);
+        const items = mapPipelineResults(snapshot.results, 'series', { imdbId: imdbId || undefined, tvdbId, season, episode }, stableGuids);
         searchEvidence.remember(manifestKey, { type:'series', imdbId:imdbId || undefined, tvdbId, season, episode }, snapshot.evidence, items.length, MAX_RESULTS);
-        return xml(res, itemsXml(items, baseUrl, manifestKey));
+        // The advertised total is the capped snapshot, not the raw search
+        // count. Return the requested slice, including an empty end page.
+        const { page, offset } = pageItems(items, req);
+        console.log(`Newznab ${t}: offset=${offset} returned=${page.length} total=${items.length}`);
+        return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
       }
 
       if (t === 'movie') {
@@ -778,15 +863,19 @@ export function createNewznabRoutes(): Router {
         const imdbId = imdb ? (imdb.startsWith('tt') ? imdb : `tt${imdb}`) : '';
 
         if (!imdbId) {
-          const items = await prowlarrRecent([2000]);
+          const items = await prowlarrRecent([2000], stableGuids);
           const { page, offset } = pageItems(items, req);
           return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
         }
 
-        const snapshot = await pipelineSearch('movie', imdbId, undefined, undefined, undefined);
-        const items = mapPipelineResults(snapshot.results, 'movie', { imdbId });
+        const snapshot = await searchPipeline('movie', imdbId, undefined, undefined, undefined);
+        const items = mapPipelineResults(snapshot.results, 'movie', { imdbId }, stableGuids);
         searchEvidence.remember(manifestKey, { type:'movie', imdbId }, snapshot.evidence, items.length, MAX_RESULTS);
-        return xml(res, itemsXml(items, baseUrl, manifestKey));
+        // The advertised total is the capped snapshot, not the raw search
+        // count. Return the requested slice, including an empty end page.
+        const { page, offset } = pageItems(items, req);
+        console.log(`Newznab ${t}: offset=${offset} returned=${page.length} total=${items.length}`);
+        return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
       }
 
       if (t === 'search') {
@@ -807,7 +896,7 @@ export function createNewznabRoutes(): Router {
         const cats = wantsMovies || wantsTv
           ? [...(wantsMovies ? [2000] : []), ...(wantsTv ? [5000] : [])]
           : [2000, 5000];
-        const items = await prowlarrRecent(cats);
+        const items = await prowlarrRecent(cats, stableGuids);
         const { page, offset } = pageItems(items, req);
         return xml(res, itemsXml(page, baseUrl, manifestKey, offset, items.length));
       }
@@ -830,8 +919,12 @@ export function createNewznabRoutes(): Router {
 
       return errorXml(res, 202, `Unsupported function: ${t || '(none)'}`);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Internal error';
-      console.error(`❌ Newznab route error (t=${t}): ${message}`);
+      if (err instanceof RecentFeedUnavailable) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil((err.deadline - Date.now()) / 1000))));
+        return errorXml(res, 900, 'Prowlarr recent feed temporarily unavailable', 503);
+      }
+      const message = 'Internal Newznab error';
+      console.error('❌ Newznab route error (details withheld)');
       return errorXml(res, 900, message, 500);
     }
   });
