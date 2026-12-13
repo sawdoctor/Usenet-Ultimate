@@ -115,7 +115,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
       updateSettings({ syncedIndexers: synced });
       res.json({ indexers: synced, total: usenetIndexers.length });
     } catch (error: any) {
-      const msg = error.response?.status === 401 ? 'Invalid API key' : error.message;
+      const msg = error.response?.status === 401 ? 'Invalid API key' : 'Prowlarr sync failed';
       res.status(500).json({ error: msg });
     }
   });
@@ -142,7 +142,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
           return res.status(400).json({ error: 'Invalid API key' });
         }
       } catch (capsErr: any) {
-        const msg = capsErr.response?.status === 401 ? 'Invalid API key or credentials' : capsErr.message;
+        const msg = capsErr.response?.status === 401 ? 'Invalid API key or credentials' : 'NZBHydra capability check failed';
         return res.status(500).json({ error: msg });
       }
 
@@ -160,7 +160,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
           console.log(`NZBHydra sync: ${indexerList.length} indexers via stats API`);
         }
       } catch (e: any) {
-        console.warn(`NZBHydra sync: stats endpoint unavailable (${e.response?.status || e.message})`);
+        console.warn('NZBHydra sync: stats endpoint unavailable (details withheld)');
       }
 
       // Fall back to /internalapi — try form login first, then Basic auth
@@ -189,7 +189,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
             }
           }
         } catch (e: any) {
-          console.warn(`NZBHydra sync: form login failed (${e.response?.status || e.message})`);
+          console.warn('NZBHydra sync: form login failed (details withheld)');
         }
       }
 
@@ -206,7 +206,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
             console.log(`NZBHydra sync: ${indexerList.length} indexers via internal API (Basic auth)`);
           }
         } catch (e: any) {
-          console.warn(`NZBHydra sync: internal API failed (${e.response?.status || e.message})`);
+          console.warn('NZBHydra sync: internal API failed (details withheld)');
         }
       }
 
@@ -228,7 +228,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
           tvSearchParams: extractParams(searching?.['tv-search']?.[0]),
         };
       } catch (err: any) {
-        console.warn(`NZBHydra sync: failed to parse caps (${err.message})`);
+        console.warn('NZBHydra sync: failed to parse capabilities (details withheld)');
       }
 
       // 4. Merge with existing synced indexers (preserve user settings)
@@ -279,7 +279,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
       updateSettings({ syncedIndexers: synced });
       res.json({ indexers: synced, total: indexerList.length });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'NZBHydra sync failed (details withheld)' });
     }
   });
 
@@ -289,7 +289,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
     try {
       const endpoint = req.body.endpoint ?? config.zyclopsEndpoint ?? 'https://zyclops.elfhosted.com';
       const testUrl = `${endpoint.replace(/\/$/, '')}/api`;
-      console.log(`\u{1F916} Testing Zyclops connection: ${testUrl}`);
+      console.log('Testing Zyclops connection');
 
       const response = await axios.get(testUrl, {
         params: { t: 'caps' },
@@ -298,16 +298,16 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
       });
 
       if (response.status === 200) {
-        console.log(`\u{1F916} Zyclops test success: ${testUrl}`);
+        console.log('Zyclops connection test succeeded');
         res.json({ success: true, message: 'Connected to Zyclops successfully!' });
       } else {
         res.json({ success: false, message: `Unexpected status: ${response.status}` });
       }
     } catch (error: any) {
-      const msg = error.response?.status
-        ? `HTTP ${error.response.status}: ${(error.response.data?.substring?.(0, 100) || 'Unknown error')}`
-        : error.message;
-      console.error(`\u{1F916} Zyclops test failed: ${msg}`);
+      const status = error?.response?.status;
+      const msg = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
+        ? `Zyclops connection failed: HTTP ${status}` : 'Zyclops connection failed (details withheld)';
+      console.error(msg);
       res.status(500).json({ success: false, message: msg });
     }
   });
@@ -340,7 +340,7 @@ export function createIntegrationRoutes(deps: IntegrationDeps): Router {
       if (error.response?.status === 401) {
         res.status(502).json({ success: false, message: 'Authentication failed \u2014 check your username and password' });
       } else {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'EasyNews connection failed (details withheld)' });
       }
     }
   });

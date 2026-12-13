@@ -142,7 +142,7 @@ export class UsenetSearcher {
       extraParams.single_ip = 'false';
     }
 
-    slog(`🤖 Zyclops routing ${this.indexer.name}: ${this.indexer.url} → ${zyclopsUrl} ${JSON.stringify(extraParams)}`);
+    slog('Zyclops routing enabled');
 
     return { url: zyclopsUrl, extraParams, isZyclops: true };
   }
@@ -202,7 +202,7 @@ export class UsenetSearcher {
         params.cat = category;
       }
 
-      slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}${isZyclops ? ' (via Zyclops, ' : ' '}${this.timeoutLabel()}${isZyclops ? ')' : ''}`);
+      slog(`Searching indexer (timeout: ${this.timeoutLabel()})`);
       slog(`   Query: "${query}", Category: ${category || 'all'}`);
 
       // SAFETY: Skip proxy when Zyclops is enabled, Zyclops IS the proxy.
@@ -359,7 +359,7 @@ export class UsenetSearcher {
         slog(`⚠️  Movie imdb-method search skipped: no externalId and imdbId "${imdbId}" is not a tt-prefixed IMDB id`);
         return [];
       }
-      slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}`);
+      slog(`Searching indexer (timeout: ${this.timeoutLabel()})`);
 
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
@@ -663,7 +663,7 @@ export class UsenetSearcher {
         slog(`⚠️  TV imdb-method search skipped: no externalId and imdbId "${imdbId}" is not a tt-prefixed IMDB id`);
         return [];
       }
-      slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}`);
+      slog(`Searching indexer (timeout: ${this.timeoutLabel()})`);
 
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 

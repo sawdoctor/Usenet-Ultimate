@@ -84,12 +84,12 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
       // SAFETY: Check for duplicate indexer URLs when Zyclops is involved
       const conflict = checkZyclopsUrlConflict(url, !!zyclops?.enabled, getIndexers());
       if (conflict) {
-        console.warn(`\u{1F916} Zyclops URL conflict blocked: ${name} (${url}) \u2014 ${conflict}`);
-        return res.status(400).json({ error: conflict });
+        console.warn('Zyclops duplicate URL conflict blocked');
+        return res.status(400).json({ error: 'Duplicate indexer URL with conflicting Zyclops settings; configure both instances consistently or remove the duplicate.' });
       }
 
       if (zyclops?.enabled) {
-        console.log(`\u{1F916} Adding indexer ${name} with Zyclops enabled (backbone: ${zyclops.backbone?.join(',') || 'none'}, provider_host: ${zyclops.providerHosts || 'none'})`);
+        console.log('Adding indexer with Zyclops enabled');
       }
       const indexer = addIndexer({ name, url, apiKey, website, logo, movieSearchMethod, tvSearchMethod, animeMovieSearchMethod, animeTvSearchMethod, caps, zyclops, pagination, maxPages, timeoutEnabled, timeout });
       res.status(201).json(indexer);
@@ -125,8 +125,8 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
           const effectiveZyclops = updates.zyclops !== undefined ? updates.zyclops?.enabled : currentIndexer.zyclops?.enabled;
           const conflict = checkZyclopsUrlConflict(effectiveUrl, !!effectiveZyclops, getIndexers(), name);
           if (conflict) {
-            console.warn(`\u{1F916} Zyclops URL conflict blocked on update: ${name} \u2014 ${conflict}`);
-            return res.status(400).json({ error: conflict });
+            console.warn('Zyclops duplicate URL conflict blocked');
+            return res.status(400).json({ error: 'Duplicate indexer URL with conflicting Zyclops settings; configure both instances consistently or remove the duplicate.' });
           }
         }
       }
@@ -145,11 +145,11 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
         const wasEnabled = getIndexers().find(i => i.name === name)?.zyclops?.enabled;
         const willBeEnabled = updates.zyclops?.enabled;
         if (willBeEnabled && !wasEnabled) {
-          console.log(`\u{1F916} Zyclops enabled for ${name} (backbone: ${updates.zyclops.backbone?.join(',') || 'none'}, provider_host: ${updates.zyclops.providerHosts || 'none'})`);
+          console.log('Zyclops enabled for indexer');
         } else if (!willBeEnabled && wasEnabled) {
-          console.log(`\u{1F916} Zyclops disabled for ${name}`);
+          console.log('Zyclops disabled for indexer');
         } else if (willBeEnabled) {
-          console.log(`\u{1F916} Zyclops config updated for ${name}: backbone=${updates.zyclops.backbone?.join(',') || 'none'}, provider_host=${updates.zyclops.providerHosts || 'none'}, show_unknown=${updates.zyclops.showUnknown ?? 'default'}, single_ip=${updates.zyclops.singleIp ?? 'default'}`);
+          console.log('Zyclops indexer configuration updated');
         }
       }
 
@@ -353,7 +353,7 @@ export function createIndexerRoutes(deps: IndexerDeps): Router {
       const caps = await fetchIndexerCaps(url, apiKey, indexerName, zyclops);
       res.json(caps);
     } catch (error) {
-      res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to fetch capabilities' });
+      res.status(500).json({ error: 'Failed to fetch capabilities' });
     }
   });
 
