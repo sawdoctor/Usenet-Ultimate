@@ -35,9 +35,30 @@
 
 ---
 
+## What's New in v1.9.3 — Stable security and data integrity update
+
+**Available now:** [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3). Existing stable installations are recommended to update after backing up their configuration and reputation history.
+
+- Reduces exposure of endpoint credentials, signed URLs and upstream diagnostics in logs and client error responses.
+- Removes sensitive URL/message fields from saved reputation data while preserving aggregate history. Prevents destructive writes when existing history cannot be loaded safely.
+- Strengthens download job ID validation and category-scoped history cleanup.
+- Rejects contradictory submission responses and distinguishes confirmed cancellation/removal from failures and uncertain outcomes, without blind retries.
+
+```yaml
+image: ghcr.io/sawdoctor/usenet-ultimate:v1.9.3
+```
+
+The stable `latest` tag points to the same multi-architecture image. Independent security retesting, 61 automated tests, and native AMD64 and ARM64 builds with isolated health, version and WebUI checks passed. See the [publication workflow](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/49117099398).
+
+Validated for the documented InfiniDysk/NzbDAV integration. Standalone SABnzbd has known limitations with multi-entry history removal and cancellation confirmation. Live ARM64 integration remains untested. Existing logs and backups are not scrubbed by this update. Retain the previous image and configuration backup for rollback.
+
+This stable-only hotfix does not include beta search/performance changes. The corresponding beta fixes are awaiting deployment validation.
+
+---
+
 ## What's New in v1.10.0-beta
 
-**Available now as a prerelease:** [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta). The stable v1.9.2 release and `latest` image remain unchanged.
+**Available now as a prerelease:** [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta). The current stable release is [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3); the `latest` image follows stable.
 
 To test the beta, back up your configuration and change only the image in your existing Docker Compose service:
 
