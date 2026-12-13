@@ -337,7 +337,7 @@ export async function proxyFetch(
           };
         }
         currentUrl = new URL(location, currentUrl).toString();
-        console.log(`  ↪️  Redirect ${res.status} → ${currentUrl.substring(0, 80)}...`);
+        console.log(`  ↪️  Redirect ${res.status} (hop ${redirectCount + 1})`);
         redirectCount++;
         continue;
       }
@@ -432,7 +432,7 @@ export async function proxyFetch(
 
           // Resolve relative redirects against current URL
           const redirectUrl = new URL(res.headers.location, targetUrl).toString();
-          console.log(`  ↪️  Redirect ${status} → ${redirectUrl.substring(0, 80)}...`);
+          console.log(`  ↪️  Redirect ${status} (hop ${redirectCount + 1})`);
           resolve(doRequest(redirectUrl, redirectCount + 1));
           return;
         }

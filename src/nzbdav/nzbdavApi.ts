@@ -10,6 +10,8 @@ import { getCachedNzbContent, cacheNzbContent } from '../health/nzbContentCache.
 import { trackGrab } from '../statsTracker.js';
 import type { NZBDavConfig, HistorySlot } from './types.js';
 import { nzbdavError } from './utils.js';
+import { safeDownloadFailure } from '../utils/upstreamFailure.js';
+import { validJobId, submittedJobId, queueStatusLabel, operationVerdict } from './jobResponse.js';
 
 /**
  * Resolve the category folder based on content type
@@ -51,7 +53,7 @@ export async function submitNzb(
   } else {
     // Download NZB from indexer with timeout
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
-    console.log(`${logPrefix}  \u{1F4E5} Downloading NZB from indexer: ${nzbUrl.substring(0, 80)}...`);
+    console.log(`${logPrefix}  \u{1F4E5} Downloading NZB from indexer`);
     await verifyProxyCircuit(nzbUrl, 'nzb-grab', indexerName, searchExitIp);
 
     const controller = new AbortController();
@@ -69,15 +71,16 @@ export async function submitNzb(
       if ((err as Error).name === 'AbortError') {
         throw nzbdavError(`NZB download timed out after ${Math.round(downloadTimeoutMs / 1000)}s for ${indexerForLog}`, true);
       }
-      throw nzbdavError(`NZB download failed for ${indexerForLog}: ${(err as Error).message}`);
+      throw nzbdavError(`NZB download failed for ${indexerForLog} (transport error)`);
     }
     clearTimeout(timeout);
 
     if (!nzbResponse.ok) {
-      throw nzbdavError(`Failed to download NZB from ${indexerForLog}: ${nzbResponse.status} ${nzbResponse.statusText}`);
+      throw nzbdavError(`Failed to download NZB from ${indexerForLog}: HTTP ${nzbResponse.status}`);
     }
 
-    nzbContent = await nzbResponse.text();
+    try { nzbContent = await nzbResponse.text(); }
+    catch { throw nzbdavError('NZB response body could not be read'); }
     console.log(`${logPrefix}  \u2705 NZB downloaded (${nzbContent.length} bytes)`);
     freshlyDownloaded = true;
   }
@@ -86,9 +89,7 @@ export async function submitNzb(
   if (!nzbContent.includes('<nzb') || !nzbContent.includes('</nzb>')) {
     // Check if it's an error response from the indexer
     if (nzbContent.includes('<error')) {
-      const errorMatch = nzbContent.match(/description="([^"]+)"/);
-      const errorMsg = errorMatch ? errorMatch[1] : 'Unknown indexer error';
-      throw nzbdavError(`Indexer returned error: ${errorMsg}`);
+      throw nzbdavError('Indexer returned an error response');
     }
     throw nzbdavError(`Invalid NZB content received (${nzbContent.length} bytes)`);
   }
@@ -119,7 +120,6 @@ export async function submitNzb(
 
   const nzbdavUserAgent = globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome;
   console.log(`${logPrefix}  \u{1F4E4} Submitting NZB to NZBDav...`);
-  console.log(`${logPrefix}  \u{1F4E4} API URL: ${apiUrl.replace(config.apiKey, '***')}`);
 
   const submitController = new AbortController();
   const submitTimeoutMs = remainingBudget();
@@ -138,35 +138,35 @@ export async function submitNzb(
     if ((err as Error).name === 'AbortError') {
       throw nzbdavError(`NZBDav submission timed out after ${Math.round(submitTimeoutMs / 1000)}s`, true);
     }
-    throw nzbdavError(`NZBDav submission failed: ${(err as Error).message}`);
+    throw nzbdavError(`NZBDav submission failed (transport error)`);
   }
   clearTimeout(submitTimeout);
 
   console.log(`${logPrefix}  \u{1F4E4} NZBDav response status: ${nzbdavResponse.status}`);
 
-  const responseText = await nzbdavResponse.text();
-  if (!nzbdavResponse.ok) console.log(`${logPrefix}  \u{1F4E4} NZBDav response body: ${responseText.substring(0, 500)}`);
+  let responseText: string;
+  try { responseText = await nzbdavResponse.text(); }
+  catch { throw nzbdavError('NZBDav response body could not be read'); }
 
   if (!nzbdavResponse.ok) {
-    throw nzbdavError(`NZBDav rejected NZB: ${nzbdavResponse.status} - ${responseText}`);
+    throw nzbdavError(`NZBDav rejected NZB: HTTP ${nzbdavResponse.status}`);
   }
 
   let result: { nzo_ids?: string[]; status?: boolean; error?: string };
   try {
     result = JSON.parse(responseText);
   } catch {
-    throw nzbdavError(`NZBDav returned invalid JSON: ${responseText}`);
+    throw nzbdavError('NZBDav returned invalid JSON');
   }
 
-  console.log(`${logPrefix}  \u{1F4E4} Parsed response:`, JSON.stringify(result));
 
-  const nzoId = result.nzo_ids?.[0];
+  const nzoId = submittedJobId(result);
 
   if (!nzoId) {
-    throw nzbdavError(`No NZO ID returned from NZBDav. Response: ${JSON.stringify(result)}`);
+    throw nzbdavError('No NZO ID returned from NZBDav');
   }
 
-  console.log(`${logPrefix}  \u2705 NZB submitted, nzo_id: ${nzoId}`);
+  console.log(`${logPrefix}  \u2705 NZB submitted successfully`);
   return nzoId;
 }
 
@@ -182,7 +182,7 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
 
   try {
     const downloadUserAgent = globalConfig.userAgents?.nzbDownload || getLatestVersions().chrome;
-    if (!quiet) console.log(`${logPrefix}  📥 Prefetching NZB: ${nzbUrl.substring(0, 80)}...`);
+    if (!quiet) console.log(`${logPrefix}  📥 Prefetching NZB`);
     await verifyProxyCircuit(nzbUrl, 'nzb-prefetch', indexerName, searchExitIp);
 
     const controller = new AbortController();
@@ -196,13 +196,13 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
       }, indexerName);
     } catch (err) {
       clearTimeout(timeout);
-      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: ${(err as Error).message}`);
+      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed (transport error)`);
       return false;
     }
     clearTimeout(timeout);
 
     if (!nzbResponse.ok) {
-      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: ${nzbResponse.status} ${nzbResponse.statusText}`);
+      if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch failed: HTTP ${nzbResponse.status}`);
       return false;
     }
 
@@ -211,8 +211,7 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
     // Validate NZB XML
     if (!nzbContent.includes('<nzb') || !nzbContent.includes('</nzb>')) {
       if (nzbContent.includes('<error')) {
-        const errorMatch = nzbContent.match(/description="([^"]+)"/);
-        if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: indexer error — ${errorMatch ? errorMatch[1] : 'unknown'}`);
+        if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: indexer error`);
       } else {
         if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch: invalid NZB content (${nzbContent.length} bytes)`);
       }
@@ -234,7 +233,7 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
 
     return true;
   } catch (err) {
-    if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch error: ${(err as Error).message}`);
+    if (!quiet) console.warn(`${logPrefix}  ⚠️ Prefetch error (details withheld)`);
     return false;
   }
 }
@@ -244,29 +243,23 @@ export async function prefetchNzb(nzbUrl: string, logPrefix = '', quiet = false,
  * Uses SABnzbd-compatible queue delete API
  */
 export async function cancelJob(nzoId: string, config: NZBDavConfig, reason?: string): Promise<void> {
+  if (!validJobId(nzoId)) { console.warn('NZBDav cancellation skipped: invalid job identifier'); return; }
   const baseUrl = config.url.replace(/\/$/, '');
   const cancelUrl = `${baseUrl}/api?mode=queue&name=delete&value=${encodeURIComponent(nzoId)}&apikey=${config.apiKey}`;
-  const reasonSuffix = reason ? ` (${reason})` : '';
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const response = await fetch(cancelUrl, {
-        headers: { 'User-Agent': globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (response.ok) {
-        console.log(`  🗑️ Cancelled NZBDav job: ${nzoId}${reasonSuffix}`);
-        return;
-      }
-      if (attempt === 2) {
-        console.warn(`  ⚠️ Failed to cancel NZBDav job ${nzoId}${reasonSuffix}: ${response.status}`);
-      }
-    } catch (err) {
-      if (attempt === 2) {
-        console.warn(`  ⚠️ Error cancelling NZBDav job ${nzoId}${reasonSuffix}: ${(err as Error).message}`);
-      }
-    }
-    if (attempt < 2) await new Promise(r => setTimeout(r, 200));
+
+  // Single attempt: a timeout or ambiguous body can follow an applied operation.
+  try {
+    const response = await fetch(cancelUrl, {
+      headers: { 'User-Agent': globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome },
+      signal: AbortSignal.timeout(5000),
+    });
+    const verdict = await operationVerdict(response);
+    if (verdict === 'confirmed') console.log('Cancelled NZBDav job (confirmed)');
+    else if (verdict === 'failed') console.warn('NZBDav cancellation failed');
+    else console.warn('NZBDav cancellation unconfirmed; not retried');
+  } catch {
+    console.warn('NZBDav cancellation outcome unknown; not retried');
   }
 }
 
@@ -287,6 +280,7 @@ export async function waitForJobCompletion(
   const category = resolveCategory(config, contentType);
   const userAgent = globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome;
 
+  if (!validJobId(nzoId)) throw nzbdavError('Invalid NZBDav job identifier');
   const unlimitedBudget = timeoutMs === 0;
   // Tracks cumulative time the job has been actively processing (not queued).
   // Undefined = job hasn't started processing yet.
@@ -346,8 +340,8 @@ export async function waitForJobCompletion(
 
           if (status === 'failed') {
             const failMessage = job.fail_message || job.failMessage || 'Unknown error';
-            console.log(`${logPrefix}  \u274C Job failed: ${failMessage}`);
-            throw nzbdavError(`NZBDav download failed: ${failMessage}`);
+            console.log(`${logPrefix}  \u274C Job failed (details withheld)`);
+            throw nzbdavError(`NZBDav download failed: ${safeDownloadFailure(failMessage)}`);
           }
         }
       } else {
@@ -373,7 +367,7 @@ export async function waitForJobCompletion(
             } else {
               if (shouldLog()) {
                 const remaining = unlimitedBudget ? '∞' : Math.max(0, Math.round(budgetRemaining() / 1000));
-                console.log(`${logPrefix}  \u23F3 Job status: ${qStatus} (${Math.round(processingElapsedMs / 1000)}s elapsed, ${remaining}s remaining)`);
+                console.log(`${logPrefix}  \u23F3 Job status: ${queueStatusLabel(qStatus)} (${Math.round(processingElapsedMs / 1000)}s elapsed, ${remaining}s remaining)`);
               }
             }
           }
@@ -388,7 +382,7 @@ export async function waitForJobCompletion(
 
     } catch (error) {
       if ((error as any).isNzbdavFailure) throw error;
-      if (shouldLog()) console.warn(`${logPrefix}  \u26A0\uFE0F Error checking job status: ${(error as Error).message}`);
+      if (shouldLog()) console.warn(`${logPrefix}  \u26A0\uFE0F Error checking job status`);
       if (!lastProcessingTickTime) lastProcessingTickTime = Date.now();
     }
 

@@ -88,7 +88,7 @@ export class UsenetSearcher {
       extraParams.single_ip = 'false';
     }
 
-    slog(`🤖 Zyclops routing ${this.indexer.name}: ${this.indexer.url} → ${zyclopsUrl} ${JSON.stringify(extraParams)}`);
+    slog('Zyclops routing enabled');
 
     return { url: zyclopsUrl, extraParams, isZyclops: true };
   }
@@ -109,7 +109,7 @@ export class UsenetSearcher {
         params.cat = category;
       }
 
-      slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}${isZyclops ? ' (via Zyclops, ' : ' '}${this.timeoutLabel()}${isZyclops ? ')' : ''}`);
+      slog(`Searching indexer (timeout: ${this.timeoutLabel()})`);
       slog(`   Query: "${query}", Category: ${category || 'all'}`);
 
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
@@ -187,7 +187,7 @@ export class UsenetSearcher {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
-            slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+            slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             break;
           }
         }
@@ -202,9 +202,8 @@ export class UsenetSearcher {
         console.error(`❌ Search error for ${this.indexer.name}:`);
         if (error.response) {
           console.error(`   Status: ${error.response.status}`);
-          console.error(`   Data:`, error.response.data?.substring?.(0, 200));
         } else {
-          console.error(`   ${error.message}`);
+          console.error('   Transport error (details withheld)');
         }
       }
       return [];
@@ -256,7 +255,7 @@ export class UsenetSearcher {
         slog(`⚠️  Movie imdb-method search skipped: no externalId and imdbId "${imdbId}" is not a tt-prefixed IMDB id`);
         return [];
       }
-      slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}`);
+      slog(`Searching indexer (timeout: ${this.timeoutLabel()})`);
 
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
@@ -329,7 +328,7 @@ export class UsenetSearcher {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
-            slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+            slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             break;
           }
         }
@@ -345,7 +344,7 @@ export class UsenetSearcher {
         if (error.response) {
           console.error(`   Status: ${error.response.status}`);
         } else {
-          console.error(`   ${error.message}`);
+          console.error('   Transport error (details withheld)');
         }
       }
       return [];
@@ -557,7 +556,7 @@ export class UsenetSearcher {
         slog(`⚠️  TV imdb-method search skipped: no externalId and imdbId "${imdbId}" is not a tt-prefixed IMDB id`);
         return [];
       }
-      slog(`🔍 Searching ${this.indexer.name}: ${effectiveUrl}`);
+      slog(`Searching indexer (timeout: ${this.timeoutLabel()})`);
 
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
 
@@ -650,7 +649,7 @@ export class UsenetSearcher {
               this.timedOut = true;
               slog(`⏱️  ${this.indexer.name} pagination page ${page} timed out after ${this.getTimeoutSeconds()}s`);
             }
-            slog(`   ⚠️  Pagination page ${page} failed: ${pageError.message}`);
+            slog(`   ⚠️  Pagination page ${page} failed (details withheld)`);
             break;
           }
         }
@@ -720,7 +719,7 @@ export class UsenetSearcher {
         if (error.response) {
           console.error(`   Status: ${error.response.status}`);
         } else {
-          console.error(`   ${error.message}`);
+          console.error('   Transport error (details withheld)');
         }
       }
       return [];

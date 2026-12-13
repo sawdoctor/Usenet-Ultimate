@@ -111,7 +111,7 @@ export async function fetchIndexerCaps(
     extraParams = { target: url };
     if (zyclops.backbone?.length) extraParams.backbone = zyclops.backbone.join(',');
     if (zyclops.providerHosts) extraParams.provider_host = zyclops.providerHosts;
-    console.log(`🤖 Fetching caps via Zyclops for ${indexerName || 'unknown'}: ${url} → ${effectiveUrl}`);
+    console.log('Fetching capabilities via Zyclops');
   }
 
   const response = await axios.get(effectiveUrl, {
@@ -158,6 +158,6 @@ export async function fetchIndexerCaps(
     }
   }
 
-  console.log(`🔍 Caps discovered: movie=[${caps.movieSearchParams.join(', ')}], tv=[${caps.tvSearchParams.join(', ')}]`);
+  console.log(`Capabilities discovered: movie=${caps.movieSearchParams.length}, tv=${caps.tvSearchParams.length}`);
   return caps;
 }

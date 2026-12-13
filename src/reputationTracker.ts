@@ -16,11 +16,12 @@
  * Persisted to config/reputation.json alongside stats.json.
  */
 
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './config/index.js';
 import { getLatestVersions } from './versionFetcher.js';
+import { removePrivateReputationFields, writePrivateReputationFile } from './reputationPrivacy.js';
+import { readReputation } from './reputationLoad.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,13 +35,13 @@ const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 // Data model
 // ---------------------------------------------------------------------------
 
-export type OutcomeBucket = 'missing_articles' | 'repair_failed' | 'passworded' | 'other';
+import { classifyFailMessage, type OutcomeBucket } from './utils/upstreamFailure.js';
+export { classifyFailMessage, type OutcomeBucket } from './utils/upstreamFailure.js';
 
 export interface ReleaseRecord {
   title: string;
   releaseGroup: string | null;
   indexer: string | null;
-  nzbUrl?: string;
   firstSeen: string;
   lastSeen: string;
   health: { alive: number; dead: number; lastResult: 'alive' | 'dead' | null; lastMessage?: string; lastChecked?: string };
@@ -80,10 +81,15 @@ let data: ReputationData = { releases: {}, groups: {}, indexers: {} };
 // Persistence (debounced — health checks can fire in bursts)
 // ---------------------------------------------------------------------------
 
+let historyAvailable = false;
+let blockedRead = false;
+let nextLoadAttempt = 0;
+
 function loadFile(): ReputationData {
   try {
-    if (fs.existsSync(REPUTATION_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(REPUTATION_FILE, 'utf-8')) as ReputationData;
+    const loaded = readReputation(REPUTATION_FILE, !blockedRead);
+    if (loaded.kind === 'loaded') {
+      const parsed = loaded.value as ReputationData;
       // One-pass repair of records written by earlier versions (missing fields)
       // or corrupted by a prior undefined++ (persisted as NaN, serialized as
       // null). aggFor/scoreAggregate normalize too, but an entry never touched
@@ -106,23 +112,49 @@ function loadFile(): ReputationData {
       if (repaired > 0) {
         console.log(`\u{1F4C8} Reputation: repaired ${repaired} record(s) with missing or non-numeric counters on load`);
       }
+      const removed = removePrivateReputationFields(parsed);
+      if (removed > 0) {
+        try {
+          writePrivateReputationFile(REPUTATION_FILE, parsed);
+          console.log(`Reputation: removed ${removed} private diagnostic fields; counters retained`);
+        } catch {
+          console.error('Reputation: privacy migration could not persist; legacy file requires operator attention');
+        }
+      }
+      historyAvailable = true;
+      blockedRead = false;
       return parsed;
     }
-  } catch (err) {
-    console.error('\u{1F4C8} Reputation: error loading file:', err);
+    historyAvailable = true;
+    return { releases: {}, groups: {}, indexers: {} };
+  } catch {
+    if (!blockedRead) console.error('Reputation: history unavailable; writes suspended until a valid file can be loaded');
+    blockedRead = true;
+    historyAvailable = false;
+    nextLoadAttempt = Date.now() + 30_000;
+    return { releases: {}, groups: {}, indexers: {} };
   }
-  return { releases: {}, groups: {}, indexers: {} };
+}
+
+function ensureHistory(): boolean {
+  if (historyAvailable) return true;
+  if (Date.now() >= nextLoadAttempt) {
+    data = loadFile();
+    if (historyAvailable) console.log('Reputation: history recovered; writes resumed');
+  }
+  return historyAvailable;
 }
 
 let saveTimer: NodeJS.Timeout | null = null;
 function scheduleSave(): void {
-  if (saveTimer) return;
+  if (!historyAvailable || saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
+    if (!historyAvailable) return;
     try {
-      fs.writeFileSync(REPUTATION_FILE, JSON.stringify(data, null, 2), 'utf-8');
+      writePrivateReputationFile(REPUTATION_FILE, data);
     } catch (err) {
-      console.error('\u{1F4C8} Reputation: error saving file:', err);
+      console.error('\u{1F4C8} Reputation: error saving file');
     }
   }, 2000);
 }
@@ -148,13 +180,6 @@ export function parseReleaseGroup(title: string): string | null {
   return null;
 }
 
-export function classifyFailMessage(msg: string | undefined): OutcomeBucket {
-  const s = (msg || '').toLowerCase();
-  if (/password|encrypt/.test(s)) return 'passworded';
-  if (/repair|par2|not enough.*blocks/.test(s)) return 'repair_failed';
-  if (/missing|article|segment|430|not found/.test(s)) return 'missing_articles';
-  return 'other';
-}
 
 /**
  * Coerce every counter to a finite number.
@@ -191,14 +216,13 @@ function aggFor(map: { [k: string]: AggregateStats }, key: string | null): Aggre
   return map[key];
 }
 
-function getOrCreateRelease(title: string, indexer: string | null, nzbUrl?: string): ReleaseRecord {
+function getOrCreateRelease(title: string, indexer: string | null): ReleaseRecord {
   const key = releaseKey(title);
   if (!data.releases[key]) {
     data.releases[key] = {
       title,
       releaseGroup: parseReleaseGroup(title),
       indexer,
-      nzbUrl,
       firstSeen: now(),
       lastSeen: now(),
       health: { alive: 0, dead: 0, lastResult: null },
@@ -211,7 +235,6 @@ function getOrCreateRelease(title: string, indexer: string | null, nzbUrl?: stri
   const rec = data.releases[key];
   rec.lastSeen = now();
   if (indexer && !rec.indexer) rec.indexer = indexer;
-  if (nzbUrl && !rec.nzbUrl) rec.nzbUrl = nzbUrl;
   return rec;
 }
 
@@ -233,10 +256,10 @@ export function recordHealthCheck(
   alive: boolean,
   message?: string,
 ): void {
+  if (!ensureHistory()) return;
   const rec = getOrCreateRelease(title, indexer);
   rec.health[alive ? 'alive' : 'dead']++;
   rec.health.lastResult = alive ? 'alive' : 'dead';
-  rec.health.lastMessage = message;
   rec.health.lastChecked = now();
   const newlyPassworded = !rec.passworded && /password|encrypt/i.test(message || '');
   if (newlyPassworded) rec.passworded = true;
@@ -262,6 +285,7 @@ export function recordPasswordEvidence(
   title: string,
   indexer: string | null,
 ): void {
+  if (!ensureHistory()) return;
   const rec = getOrCreateRelease(title, indexer);
 
   if (rec.passworded) return;
@@ -299,12 +323,12 @@ export function recordDeadCacheEvidence(
   indexer: string | null,
   nzbUrl: string,
 ): void {
+  if (!ensureHistory()) return;
   if (!title) return;
-  const rec = getOrCreateRelease(title, indexer, nzbUrl);
+  const rec = getOrCreateRelease(title, indexer);
   if (rec.health.dead > 0 || rec.health.alive > 0) return; // already has health evidence
   rec.health.dead++;
   rec.health.lastResult = 'dead';
-  rec.health.lastMessage = 'Known dead from persistent NZB cache';
   rec.health.lastChecked = now();
 
   const g = aggFor(data.groups, rec.releaseGroup);
@@ -320,6 +344,7 @@ export function recordGrab(
   isArr: boolean,
   userAgent?: string,
 ): void {
+  if (!ensureHistory()) return;
   // No identity means no reputation record. The previous fallback minted a key
   // from the last 40 characters of the URL — a string that can never match a
   // real release title, so the record sat unmatched until it aged out as
@@ -327,12 +352,12 @@ export function recordGrab(
   // durable grab correlation upstream this should now be rare; when it does
   // happen, recording nothing is strictly better than recording a fiction.
   if (!meta?.title) {
-    console.warn(`\u{1F4C8} Reputation: grab could not be correlated to a known result — not recorded (${nzbUrl.slice(0, 60)}...)`);
+    console.warn(`\u{1F4C8} Reputation: grab could not be correlated to a known result — not recorded`);
     return;
   }
   const title = meta.title;
-  const rec = getOrCreateRelease(title, meta?.indexer ?? null, nzbUrl);
-  rec.grabs.push({ timestamp: now(), source: isArr ? 'arr' : 'other', userAgent: userAgent?.slice(0, 60) });
+  const rec = getOrCreateRelease(title, meta?.indexer ?? null);
+  rec.grabs.push({ timestamp: now(), source: isArr ? 'arr' : 'other' });
   if (rec.grabs.length > 20) rec.grabs.shift();
 
   if (isArr) {
@@ -361,11 +386,11 @@ export function recordStreamOutcome(
   success: boolean,
   message?: string,
 ): void {
+  if (!ensureHistory()) return;
   if (!title || PLACEHOLDER_TITLES.has(title)) return;
   const rec = getOrCreateRelease(title, indexer);
   if (!rec.streams) rec.streams = { succeeded: 0, failed: 0 };
   rec.streams[success ? 'succeeded' : 'failed']++;
-  rec.streams.lastMessage = message;
   rec.streams.lastAt = now();
   if (/password|encrypt/i.test(message || '')) rec.passworded = true;
   // A stream outcome resolves the release unless an *arr grab is mid-flight.
@@ -373,7 +398,6 @@ export function recordStreamOutcome(
     rec.outcome = {
       status: success ? 'success' : 'failed',
       bucket: success ? undefined : classifyFailMessage(message),
-      failMessage: message || undefined,
       resolvedAt: now(),
       source: 'stremio',
     };
@@ -463,7 +487,7 @@ function makeArrHistoryProvider(name: string, baseUrl: string, apiKey: string): 
         }
         return byTitle;
       } catch (err: any) {
-        logFetchFailure(`cannot reach ${name} at ${base} — ${err?.message || err}`);
+        logFetchFailure(`cannot reach ${name} (transport error)`);
         return null;
       }
     },
@@ -513,7 +537,7 @@ function buildProviders(): OutcomeProvider[] {
       if (!keys[idx]) {
         // Half-configured is almost always a typo — say so rather than
         // silently running with one fewer outcome source than intended.
-        console.error(`\u{1F4C8} Reputation: ${env}_URL[${idx}] is set (${url}) but ${env}_API_KEY${urls.length > 1 ? `[${idx}]` : ''} is missing — this instance will not be polled`);
+        console.error(`\u{1F4C8} Reputation: ${env}_URL[${idx}] is set but ${env}_API_KEY${urls.length > 1 ? `[${idx}]` : ''} is missing — this instance will not be polled`);
         return;
       }
       providers.push(makeArrHistoryProvider(urls.length > 1 ? `${label}-${idx + 1}` : label, url, keys[idx]));
@@ -559,7 +583,7 @@ const nzbdavHistoryProvider: OutcomeProvider = {
       }
       return byTitle;
     } catch (err: any) {
-      logFetchFailure(`cannot reach nzbdav at ${base} — ${err?.message || err}`);
+      logFetchFailure(`cannot reach nzbdav (transport error)`);
       return null;
     }
   },
@@ -578,7 +602,6 @@ function resolveOutcome(rec: ReleaseRecord, ok: boolean, message: string | undef
   rec.outcome = {
     status: ok ? 'success' : 'failed',
     bucket: ok ? undefined : classifyFailMessage(message),
-    failMessage: message || undefined,
     resolvedAt: now(),
     source,
   };
@@ -594,7 +617,7 @@ let loggedProviderSet = false;
 let reconciling = false;
 
 export async function reconcileWithNzbdav(): Promise<void> {
-  if (reconciling) return;
+  if (!ensureHistory() || reconciling) return;
   const pending = Object.values(data.releases).filter(r => r.outcome.status === 'pending');
   if (pending.length === 0) return;
   reconciling = true;
@@ -648,7 +671,7 @@ export function startReputationReconciler(): void {
   reconcilerStarted = true;
   setInterval(() => {
     reconcileWithNzbdav().catch(err => {
-      console.error('\u{1F4C8} Reputation: unexpected reconciler error:', err);
+      console.error('\u{1F4C8} Reputation: unexpected reconciler error');
     });
   }, RECONCILE_INTERVAL_MS);
   console.log('\u{1F4C8} Reputation tracker active (Stremio outcomes: live; grab outcomes: provider-based reconciler every 5 min)');
@@ -714,10 +737,12 @@ function scoreAggregate(a: AggregateStats | undefined): ReputationScore {
 }
 
 export function getGroupReputation(group: string | null | undefined): ReputationScore {
+  if (!ensureHistory()) return scoreAggregate(undefined);
   return scoreAggregate(group ? data.groups[group] : undefined);
 }
 
 export function getIndexerReputation(name: string | null | undefined): ReputationScore {
+  if (!ensureHistory()) return scoreAggregate(undefined);
   return scoreAggregate(name ? data.indexers[name] : undefined);
 }
 
@@ -803,6 +828,7 @@ export function getReputationData(): {
   indexers: { [i: string]: AggregateStats & { reputation: ReputationScore } };
   recentReleases: ReleaseRecord[];
 } {
+  if (!ensureHistory()) throw new Error('Reputation history unavailable; writes suspended');
   const releases = Object.values(data.releases);
   const scored = <T extends { [k: string]: AggregateStats }>(map: T) =>
     Object.fromEntries(
