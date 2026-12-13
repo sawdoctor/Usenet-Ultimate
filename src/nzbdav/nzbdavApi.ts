@@ -11,7 +11,7 @@ import { trackGrab } from '../statsTracker.js';
 import type { NZBDavConfig, HistorySlot } from './types.js';
 import { nzbdavError } from './utils.js';
 import { safeDownloadFailure } from '../utils/upstreamFailure.js';
-import { validJobId, submittedJobId, queueStatusLabel } from './jobResponse.js';
+import { validJobId, submittedJobId, queueStatusLabel, operationVerdict } from './jobResponse.js';
 
 /**
  * Resolve the category folder based on content type
@@ -248,25 +248,18 @@ export async function cancelJob(nzoId: string, config: NZBDavConfig, reason?: st
   const cancelUrl = `${baseUrl}/api?mode=queue&name=delete&value=${encodeURIComponent(nzoId)}&apikey=${config.apiKey}`;
 
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const response = await fetch(cancelUrl, {
-        headers: { 'User-Agent': globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (response.ok) {
-        console.log(`  🗑️ Cancelled NZBDav job`);
-        return;
-      }
-      if (attempt === 2) {
-        console.warn(`  ⚠️ Failed to cancel NZBDav job: ${response.status}`);
-      }
-    } catch (err) {
-      if (attempt === 2) {
-        console.warn(`  ⚠️ Error cancelling NZBDav job`);
-      }
-    }
-    if (attempt < 2) await new Promise(r => setTimeout(r, 200));
+  // Single attempt: a timeout or ambiguous body can follow an applied operation.
+  try {
+    const response = await fetch(cancelUrl, {
+      headers: { 'User-Agent': globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome },
+      signal: AbortSignal.timeout(5000),
+    });
+    const verdict = await operationVerdict(response);
+    if (verdict === 'confirmed') console.log('Cancelled NZBDav job (confirmed)');
+    else if (verdict === 'failed') console.warn('NZBDav cancellation failed');
+    else console.warn('NZBDav cancellation unconfirmed; not retried');
+  } catch {
+    console.warn('NZBDav cancellation outcome unknown; not retried');
   }
 }
 

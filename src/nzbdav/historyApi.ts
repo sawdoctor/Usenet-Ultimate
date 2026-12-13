@@ -8,7 +8,7 @@ import { posix as pathPosix } from 'path';
 import { config as globalConfig } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
 import type { NZBDavConfig } from './types.js';
-import { validJobBatch, validJobId } from './jobResponse.js';
+import { validJobBatch, validJobId, operationVerdict } from './jobResponse.js';
 
 /**
  * Extract `name` (release folder, matches the submitted `nzbname`) and
@@ -111,13 +111,12 @@ export async function deleteFromHistory(nzoIds: string[], config: NZBDavConfig, 
       headers: { 'User-Agent': globalConfig.userAgents?.nzbdavOperations || getLatestVersions().chrome },
       signal: AbortSignal.timeout(5000),
     });
-    if (response.ok) {
-      console.log(`  \u{1F5D1}️ Removed NZBDav history entries (${nzoIds.length})`);
-      return;
-    }
-    console.warn(`  ⚠️ Failed to remove NZBDav history entries (${nzoIds.length}): HTTP ${response.status}`);
+    const verdict = await operationVerdict(response);
+    if (verdict === 'confirmed') console.log(`Removed NZBDav history entries (${nzoIds.length}; confirmed)`);
+    else if (verdict === 'failed') console.warn('NZBDav history removal failed');
+    else console.warn('NZBDav history removal unconfirmed; not retried');
   } catch (err) {
-    console.warn(`  ⚠️ Error removing NZBDav history entries (details withheld)`);
+    console.warn('NZBDav history removal outcome unknown; not retried');
   }
 }
 
