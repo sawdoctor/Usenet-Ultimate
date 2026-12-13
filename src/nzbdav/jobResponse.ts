@@ -16,9 +16,28 @@ export function validJobBatch(value: unknown): value is string[] {
   return true;
 }
 
+function hasExplicitError(error: unknown): boolean {
+  return error !== undefined && error !== null && error !== '' && error !== false;
+}
+
+/** HTTP success alone does not establish that a destructive operation succeeded. */
+export async function operationVerdict(response: Response): Promise<'confirmed' | 'failed' | 'unknown'> {
+  if (!response.ok) return 'failed';
+  try {
+    const value: unknown = await response.json();
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'unknown';
+    const result = value as { status?: unknown; error?: unknown };
+    if (result.status === false || hasExplicitError(result.error)) return 'failed';
+    return result.status === true ? 'confirmed' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export function submittedJobId(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const response = value as { nzo_ids?: unknown; status?: unknown };
+  const response = value as { nzo_ids?: unknown; status?: unknown; error?: unknown };
+  if (Array.isArray(value) || hasExplicitError(response.error)) return undefined;
   if (response.status !== undefined && response.status !== true) return undefined;
   if (!Array.isArray(response.nzo_ids) || response.nzo_ids.length !== 1) return undefined;
   return validJobId(response.nzo_ids[0]) ? response.nzo_ids[0] : undefined;
