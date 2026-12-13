@@ -6,7 +6,7 @@ import express from 'express';
 import axios from 'axios';
 
 test('capability, search and integration diagnostics omit endpoint and upstream secrets', async () => {
-  const { config } = await import('../src/config/index.js');
+  const { configData } = await import('../src/config/index.js');
   const { fetchIndexerCaps } = await import('../src/parsers/newznabClient.js');
   const { UsenetSearcher } = await import('../src/parsers/usenetSearcher.js');
   const { createIntegrationRoutes } = await import('../src/routes/integrations.js');
@@ -14,7 +14,7 @@ test('capability, search and integration diagnostics omit endpoint and upstream 
   const markers=['fixture-user-secret','fixture-path-secret','fixture-query-secret','fixture-body-secret','fixture-error-secret'];
   const endpoint='https://fixture-user-secret@fixture.invalid/fixture-path-secret?token=fixture-query-secret';
   const upstreamError=()=>Object.assign(new Error(markers[4]),{response:{status:401,data:markers[3]}});
-  const oldGet=axios.get,oldPost=axios.post,oldEndpoint=config.zyclopsEndpoint;
+  const oldGet=axios.get,oldPost=axios.post,oldEndpoint=configData.zyclopsEndpoint;
   const oldLog=console.log,oldWarn=console.warn,oldError=console.error;
   const output:string[]=[];
   console.log=console.warn=console.error=(...args:unknown[])=>{output.push(format(...args));};
@@ -32,7 +32,7 @@ test('capability, search and integration diagnostics omit endpoint and upstream 
     const address=server.address();assert.ok(address&&typeof address!=='string');
     const base='http://127.0.0.1:'+address.port+'/api';
     const post=async(path:string,body:unknown)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    config.zyclopsEndpoint=endpoint;
+    configData.zyclopsEndpoint=endpoint;
     axios.get=(async(_url:string,options:any)=>{
       if(fail)throw upstreamError();
       return {status:200,data:options?.params?.t==='search'?'<rss><channel></channel></rss>':'<caps><searching><movie-search available="yes" supportedParams="q,imdbid"/></searching></caps>'};
@@ -62,7 +62,7 @@ test('capability, search and integration diagnostics omit endpoint and upstream 
     assert.ok(live.some(line=>line.includes('Zyclops connection test succeeded')));
     assert.ok(live.some(line=>line.includes('stats endpoint unavailable')));
   } finally {
-    axios.get=oldGet;axios.post=oldPost;config.zyclopsEndpoint=oldEndpoint;unsubscribe();
+    axios.get=oldGet;axios.post=oldPost;configData.zyclopsEndpoint=oldEndpoint;unsubscribe();
     server.closeAllConnections();
     await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
     console.log=oldLog;console.warn=oldWarn;console.error=oldError;
