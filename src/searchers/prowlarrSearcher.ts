@@ -23,7 +23,7 @@ import { recordTransport, recordPaginationUncertain } from '../routes/searchTran
 import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../types.js';
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
-import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
+import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, normalizeSearchQuery, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
 import { config } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
@@ -692,6 +692,7 @@ export class ProwlarrSearcher {
     categories: string[],
     paginationOverride?: { enabled: boolean; additionalPages: number },
   ): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    if (type === 'search') query = normalizeSearchQuery(query);
     try {
       const params = new URLSearchParams();
       for (const id of indexerIds) params.append('indexerIds', id);
