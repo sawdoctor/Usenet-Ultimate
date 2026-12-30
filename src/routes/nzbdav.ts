@@ -638,11 +638,12 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
     url: URL,
     headers: Record<string, string>,
     useHttps: boolean,
+    signal: AbortSignal,
   ): Promise<http.IncomingMessage> {
     const transport = useHttps ? https : http;
     const agent = useHttps ? webdavHttpsAgent : webdavHttpAgent;
     return new Promise((resolve, reject) => {
-      const r = transport.request(url, { method: 'GET', headers, timeout: 30_000, agent }, (upstream) => {
+      const r = transport.request(url, { method: 'GET', headers, timeout: 30_000, agent, signal }, (upstream) => {
         upstream.socket?.setNoDelay(true);
         resolve(upstream);
       });
@@ -671,11 +672,15 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
   function consumeUpstream(
     upstream: http.IncomingMessage,
     res: http.ServerResponse,
-    req: http.IncomingMessage,
+    signal: AbortSignal,
     onChunk: (byteLength: number) => void,
     skipBytes = 0,
     usePipe = false,
   ): Promise<void> {
+    if (signal.aborted || res.destroyed || res.writableEnded) {
+      upstream.destroy();
+      return Promise.resolve();
+    }
     const stageBytes = usePipe ? getPipeBufferBytes() : Math.max(1, Math.floor(getStreamBufferBytes() / 2));
     const buffer = new PassThrough({ highWaterMark: stageBytes });
 
@@ -692,7 +697,7 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
         upstream.removeListener('error', onUpstreamError);
         buffer.removeAllListeners();
         res.removeListener('drain', onResDrain);
-        req.removeListener('close', onClientGone);
+        signal.removeEventListener('abort', onClientGone);
         if (err) reject(err); else resolve();
       };
 
@@ -736,7 +741,6 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
       const onBufferError = (err: Error) => { upstream.destroy(); finish(err); };
 
       const onClientGone = () => {
-        if (res.writableFinished) return;
         upstream.destroy();
         buffer.destroy();
         const err = new Error('Client disconnected') as NodeJS.ErrnoException;
@@ -762,7 +766,7 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
       buffer.on('end', onBufferEnd);
       buffer.on('error', onBufferError);
       res.on('drain', onResDrain);
-      req.on('close', onClientGone);
+      signal.addEventListener('abort', onClientGone, { once: true });
     });
   }
 
@@ -790,12 +794,15 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
     // cleanup) and by consumeUpstream (pipe vs manual branch).
     const usePipe = usePipeOverride ?? ((config.nzbdavStreamingMethod ?? 'proxy') !== 'proxy');
 
-    // Track this request and get an abort handle
-    let currentUpstream: http.IncomingMessage | undefined;
-    let aborted = false;
+    // A GET request can finish long before its response. Watch the response
+    // socket from the start, including waits for headers, redirects and retries.
+    if (req.aborted || res.destroyed || res.writableEnded) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
     const reqId = trackRequest(safePath, rangeStart, isFullRequest, usePipe, () => {
-      aborted = true;
-      currentUpstream?.destroy();
+      cancel();
       if (!res.writableFinished) res.destroy();
     });
 
@@ -803,15 +810,14 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
       // Phase 1: Establish upstream connection (pre-header retries)
       let upstream: http.IncomingMessage | undefined;
       for (let attempt = 1; attempt <= MAX_PROXY_RETRIES; attempt++) {
-        if (aborted) return;
+        if (signal.aborted) return;
         const headers = { ...baseHeaders };
         if (req.headers.range) headers['Range'] = req.headers.range as string;
         try {
-          upstream = await fetchUpstream(targetUrl, headers, useHttps);
-          currentUpstream = upstream;
+          upstream = await fetchUpstream(targetUrl, headers, useHttps, signal);
           break;
         } catch (err: any) {
-          if (aborted) return;
+          if (signal.aborted) return;
           if (attempt >= MAX_PROXY_RETRIES) {
             console.error(`\u274C WebDAV proxy error: ${err.message}`);
             if (!res.headersSent) res.status(502).send('WebDAV proxy error');
@@ -821,7 +827,7 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
           await new Promise(r => setTimeout(r, 100));
         }
       }
-      if (!upstream || aborted) { upstream?.destroy(); return; }
+      if (!upstream || signal.aborted) { upstream?.destroy(); return; }
 
       // Follow one upstream redirect server-side (keeps credentials out of Location header)
       const upstreamStatus = upstream.statusCode ?? 200;
@@ -835,10 +841,10 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
         }
         if (req.headers.range) redirectHeaders['Range'] = req.headers.range as string;
         try {
-          upstream = await fetchUpstream(redirectTarget, redirectHeaders, redirectTarget.protocol === 'https:');
-          currentUpstream = upstream;
-          if (aborted) { upstream.destroy(); return; }
+          upstream = await fetchUpstream(redirectTarget, redirectHeaders, redirectTarget.protocol === 'https:', signal);
+          if (signal.aborted) { upstream.destroy(); return; }
         } catch (err: any) {
+          if (signal.aborted) return;
           console.error(`\u274C WebDAV proxy redirect failed: ${err.message}`);
           if (!res.headersSent) res.status(502).send('WebDAV proxy error');
           return;
@@ -866,12 +872,12 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
         console.warn(`\u26A0\uFE0F WebDAV 416 for ${safePath} — retrying without Range`);
         let retryUpstream: http.IncomingMessage | undefined;
         for (let attempt = 1; attempt <= MAX_PROXY_RETRIES; attempt++) {
-          if (aborted) return;
+          if (signal.aborted) return;
           try {
-            retryUpstream = await fetchUpstream(targetUrl, baseHeaders, useHttps);
-            currentUpstream = retryUpstream;
+            retryUpstream = await fetchUpstream(targetUrl, baseHeaders, useHttps, signal);
             break;
           } catch {
+            if (signal.aborted) return;
             if (attempt >= MAX_PROXY_RETRIES) {
               if (!res.headersSent) res.status(502).send('WebDAV proxy error');
               return;
@@ -879,7 +885,7 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
             await new Promise(r => setTimeout(r, 100));
           }
         }
-        if (!retryUpstream || aborted) { retryUpstream?.destroy(); return; }
+        if (!retryUpstream || signal.aborted) { retryUpstream?.destroy(); return; }
         upstream = retryUpstream;
         // Refresh forwarded headers + status from the retry response
         for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified', 'cache-control', 'content-disposition']) {
@@ -924,6 +930,13 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
       // Send headers to client
       res.socket?.setNoDelay(true);
       res.writeHead(status, fwdHeaders);
+      // Express also routes HEAD here. Keep WebDAV GET status and range
+      // semantics, but never feed a discarded body into the playback buffer.
+      if (req.method === 'HEAD') {
+        upstream.destroy();
+        res.end();
+        return;
+      }
 
       // Phase 2: Stream with transparent mid-stream reconnect
       let bytesSent = 0;
@@ -932,11 +945,11 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
 
       // Initial consume attempt
       try {
-        await consumeUpstream(upstream, res, req, (n) => { bytesSent += n; }, 0, usePipe);
+        await consumeUpstream(upstream, res, signal, (n) => { bytesSent += n; }, 0, usePipe);
         if (!res.writableFinished) res.end();
         return;
       } catch {
-        if (aborted || req.destroyed || res.writableFinished || res.destroyed) return;
+        if (signal.aborted || res.writableEnded || res.destroyed) return;
       }
 
       // Upstream failed while client is still alive — reconnect loop
@@ -945,16 +958,16 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
         const delay = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** Math.min(rc - 1, 3), RECONNECT_MAX_DELAY_MS);
 
         await new Promise(r => setTimeout(r, delay));
-        if (aborted || req.destroyed || res.writableFinished || res.destroyed) return;
+        if (signal.aborted || res.writableEnded || res.destroyed) return;
 
         // Reconnect with updated Range
         const rangeStr = rangeEnd != null ? `bytes=${resumeByte}-${rangeEnd}` : `bytes=${resumeByte}-`;
         let newUpstream: http.IncomingMessage;
         try {
-          newUpstream = await fetchUpstream(targetUrl, { ...baseHeaders, Range: rangeStr }, useHttps);
-          currentUpstream = newUpstream;
-          if (aborted) { newUpstream.destroy(); return; }
+          newUpstream = await fetchUpstream(targetUrl, { ...baseHeaders, Range: rangeStr }, useHttps, signal);
+          if (signal.aborted) { newUpstream.destroy(); return; }
         } catch {
+          if (signal.aborted) return;
           continue;
         }
 
@@ -999,11 +1012,11 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
         }
 
         try {
-          await consumeUpstream(newUpstream, res, req, (n) => { bytesSent += n; }, skipBytes, usePipe);
+          await consumeUpstream(newUpstream, res, signal, (n) => { bytesSent += n; }, skipBytes, usePipe);
           if (!res.writableFinished) res.end();
           return;
         } catch {
-          if (aborted || req.destroyed || res.writableFinished || res.destroyed) return;
+          if (signal.aborted || res.writableEnded || res.destroyed) return;
         }
       }
 
@@ -1011,10 +1024,11 @@ export function createNzbdavStreamRoutes(deps: NzbdavDeps): Router {
       if (!res.writableFinished) res.end();
     } catch (err: any) {
       if (err instanceof WebDav404Error) throw err;
-      if (aborted) return;
+      if (signal.aborted) return;
       if (!res.headersSent) throw err;
       console.error(`\u274C WebDAV proxy error: ${(err as Error).message}`);
     } finally {
+      res.removeListener('close', cancel);
       untrackRequest(safePath, reqId);
     }
   }
