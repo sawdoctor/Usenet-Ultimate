@@ -27,7 +27,7 @@ import type { SyncedIndexer, NZBSearchResult, ProwlarrSearchResult } from '../ty
 import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
 import { initialPage, nextPage, newPage } from '../parsers/paginationGuard.js';
-import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
+import { isTextSearchMatch, isIdSearchYearPlausible, isIdSearchSeasonPlausible, normalizeSearchQuery, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
 import { config } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
@@ -770,6 +770,7 @@ export class ProwlarrSearcher {
     categories: string[],
     paginationOverride?: { enabled: boolean; additionalPages: number },
   ): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    if (type === 'search') query = normalizeSearchQuery(query);
     const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
     const pagination = {
       enabled: paginationOverride?.enabled ?? this.getGlobalPagination(),

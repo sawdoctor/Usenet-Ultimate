@@ -15,7 +15,7 @@ import { DEFAULT_INDEXER_TIMEOUT_SECONDS } from '../types.js';
 import { parseNewznabXmlWithMeta } from '../parsers/newznabClient.js';
 import { initialPage, nextPage } from '../parsers/paginationGuard.js';
 import { recordPaginationUncertain, recordTransport } from '../routes/searchTransportEvidence.js';
-import { isTextSearchMatch, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
+import { isTextSearchMatch, normalizeSearchQuery, stripDiacritics, tagSeasonPack, runSeriesPackQueries, buildSeriesPackPaginationAdditionalPages, buildSeasonPackPaginationAdditionalPages, extractSeasonTokens, normalizeTitle, extractTitleFromRelease } from '../parsers/titleMatching.js';
 import { slog, withSubBuffer } from '../parsers/searchLogger.js';
 import { config } from '../config/index.js';
 import { getLatestVersions } from '../versionFetcher.js';
@@ -547,6 +547,7 @@ export class NzbhydraSearcher {
   }
 
   private async doSearch(params: Record<string, string>, paginationOverride?: { enabled: boolean; additionalPages: number }): Promise<(NZBSearchResult & { indexerName: string })[]> {
+    if (params.t === 'search' && params.q) params = { ...params, q: normalizeSearchQuery(params.q) };
     try {
       const url = `${this.url}/api`;
       const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;

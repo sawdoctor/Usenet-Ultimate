@@ -22,6 +22,12 @@ export function stripDiacritics(str: string): string {
     .trim();
 }
 
+/** Expand a standalone conjunction in outgoing title text only. Keep names
+ * like AT&T intact and send one query, never a second spelling as a retry. */
+export function normalizeSearchQuery(query: string): string {
+  return query.replace(/(\s)&(?=\s)/g, '$1and');
+}
+
 /** Strip to lowercase alphanumeric only for comparison */
 export function normalizeTitle(str: string): string {
   return stripDiacritics(str).toLowerCase().replace(/[&+]/g, 'and').replace(/[^a-z0-9]/g, '');
