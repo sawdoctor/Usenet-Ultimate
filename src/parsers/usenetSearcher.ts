@@ -18,7 +18,7 @@ import { getLatestVersions } from '../versionFetcher.js';
 import { getAxiosProxyConfig, probeSearchExitIp } from '../proxy.js';
 import { parseNewznabXmlWithMeta } from './newznabClient.js';
 import { initialPage, nextPage } from './paginationGuard.js';
-import { stripDiacritics, isTextSearchMatch, tagSeasonPack, normalizeTitle, extractTitleFromRelease, runSeriesPackQueries, buildSeriesPackPaginationMaxPages, buildSeasonPackPaginationMaxPages, extractSeasonTokens } from './titleMatching.js';
+import { normalizeSearchQuery, stripDiacritics, isTextSearchMatch, tagSeasonPack, normalizeTitle, extractTitleFromRelease, runSeriesPackQueries, buildSeriesPackPaginationMaxPages, buildSeasonPackPaginationMaxPages, extractSeasonTokens } from './titleMatching.js';
 import { slog, withSubBuffer } from './searchLogger.js';
 
 // Return the proxy exit IP only when pre- and post-request probes agree.
@@ -148,6 +148,7 @@ export class UsenetSearcher {
   }
 
   async search(query: string, category?: string, paginationOverride?: { enabled: boolean; maxPages: number }): Promise<NZBSearchResult[]> {
+    query = normalizeSearchQuery(query);
     const userAgent = config.userAgents?.indexerSearch || getLatestVersions().chrome;
     const pagination = {
       enabled: paginationOverride?.enabled ?? (this.indexer.pagination === true),
