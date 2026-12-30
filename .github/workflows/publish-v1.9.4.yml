@@ -1,0 +1,204 @@
+name: Publish UU v1.9.4
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/publish-v1.9.4.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: uu-v1.9.4-release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/sawdoctor/usenet-ultimate
+  VERSION: 1.9.4
+  SOURCE_SHA: 914dc4ea03be590d9f69111af5130a9f006081f5
+jobs:
+  preflight:
+    if: github.repository == 'sawdoctor/Usenet-Ultimate' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 914dc4ea03be590d9f69111af5130a9f006081f5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Confirm exact source and unused stable version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          node -e 'for(const p of ["./package.json","./ui/package.json","./package-lock.json","./ui/package-lock.json"]){const v=require(p);if(v.version!==process.env.VERSION||(v.packages&&v.packages[""].version!==process.env.VERSION))process.exit(1)}'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.9.3
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"
+          rc=$?
+          set -e
+          test "$rc" = 2
+          if output=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" 2>&1); then
+            echo "Versioned image already exists; refusing overwrite"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Eiq 'not found|manifest unknown' <<< "$output"
+          ! grep -Eiq 'unauthorized|denied|forbidden|timeout' <<< "$output"
+  build:
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 914dc4ea03be590d9f69111af5130a9f006081f5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: ghcr.io/sawdoctor/usenet-ultimate:build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+          build-args: VERSION=1.9.4
+      - name: Validate native image with offline health and WebUI checks
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          candidate="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          test "$(docker image inspect --format '{{.Architecture}}' "$candidate")" = "$ARCH"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$candidate")" = "$VERSION"
+          cid=$(docker run -d --network none "$candidate")
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$cid")" = none
+          test "$(docker inspect --format '{{len .Mounts}}' "$cid")" = 0
+          ok=0
+          for i in $(seq 1 36); do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" = healthy ]; then
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          test "$ok" = 1
+          docker exec "$cid" wget -qO- http://127.0.0.1:1337/health | tee /tmp/uu-health.json
+          jq -e --arg version "$VERSION" '.status=="ok" and .version==$version and .indexers==0 and .syncedIndexers==0 and .easynewsEnabled==false' /tmp/uu-health.json
+          docker exec "$cid" wget -q -O /dev/null http://127.0.0.1:1337/
+          docker push "$candidate"
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish stable version and then promote latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.9.3
+          if output=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" 2>&1); then
+            echo "Versioned image already exists; refusing overwrite"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Eiq 'not found|manifest unknown' <<< "$output"
+          ! grep -Eiq 'unauthorized|denied|forbidden|timeout' <<< "$output"
+          prefix="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker buildx imagetools create -t "$IMAGE:v$VERSION" "$prefix-amd64" "$prefix-arm64"
+          docker buildx imagetools inspect "$IMAGE:v$VERSION"
+          docker buildx imagetools inspect --raw "$IMAGE:v$VERSION" | jq -e '[.manifests[] | select(.platform.os=="linux") | .platform.architecture] | sort == ["amd64","arm64"]'
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:v$VERSION"
+          digest() { docker buildx imagetools inspect "$1" | awk '/^Digest:/ {print $2; exit}'; }
+          version_digest=$(digest "$IMAGE:v$VERSION")
+          test -n "$version_digest"
+          test "$version_digest" = "$(digest "$IMAGE:latest")"
+          docker buildx imagetools inspect "$IMAGE:latest"
+  release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 914dc4ea03be590d9f69111af5130a9f006081f5
+      - name: Publish GitHub release for the exact validated stable source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.9.3
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"
+          rc=$?
+          set -e
+          test "$rc" = 2
+          cat > /tmp/uu-release.md <<'NOTES'
+          ## Playback and title search fixes
+
+          This stable patch updates v1.9.3. The experimental search and caching changes remain on the beta branch.
+
+          - **WebDAV playback.** In proxy and pipe modes, a header-only request (`HEAD`) now ends as soon as the headers arrive. If a player disconnects, UU cancels pending requests and active transfers, including redirects, range retries and reconnects. A paused player that keeps its connection open can still buffer.
+          - **Title searches.** Newznab, Prowlarr, NZBHydra and EasyNews now send `Dungeons and Dragons S01` for `Dungeons & Dragons S01`. This adds no second search. Compact names such as `AT&T` and ID lookups stay unchanged.
+
+          ## Credits
+
+          - Thanks to @wilb for diagnosing the WebDAV ghost streams and proposing the fix in [upstream PR #52](https://github.com/DSmart33/Usenet-Ultimate/pull/52).
+          - Thanks to @agdimech for identifying the ampersand search problem and contributing the original change in [upstream PR #51](https://github.com/DSmart33/Usenet-Ultimate/pull/51).
+
+          Adapted and tested for this fork in [PR #17](https://github.com/sawdoctor/Usenet-Ultimate/pull/17).
+
+          ## Validation
+
+          All 77 automated tests passed on native AMD64 and ARM64 runners. Both images passed offline health, version and WebUI checks.
+
+          The same WebDAV proxy code was also exercised on the beta branch with InfiniDysk 2.1.0, FFmpeg and a simulated local provider. Both modes returned the correct byte ranges and had zero active WebDAV transfers after disconnect. No live provider or indexer was used.
+
+          ## Docker
+
+          ```yaml
+          image: ghcr.io/sawdoctor/usenet-ultimate:v1.9.4
+          ```
+
+          The stable `latest` image points to v1.9.4. Back up your configuration and reputation history before upgrading. Keep `v1.9.3` and the backup for rollback.
+
+          [Compare v1.9.3 with v1.9.4](https://github.com/sawdoctor/Usenet-Ultimate/compare/v1.9.3...v1.9.4)
+          NOTES
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "v$VERSION — WebDAV playback and title search fixes" --latest --notes-file /tmp/uu-release.md
