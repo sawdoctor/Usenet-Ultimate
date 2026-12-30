@@ -1018,8 +1018,11 @@ function App() {
               </div>
               {/* Title & Version */}
               <div>
-                <div className="flex items-baseline gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <h1 className="text-lg md:text-xl font-bold tracking-tight bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-400 bg-clip-text text-transparent">Usenet Ultimate</h1>
+                  <span className="whitespace-nowrap rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-xs font-medium text-amber-200">
+                    <span className="sr-only">Version </span>v{__APP_VERSION__}
+                  </span>
                 </div>
                 <p className="text-[11px] text-white mt-0.5 hidden sm:block tracking-wide">The Ultimate Usenet Streaming Experience</p>
               </div>
