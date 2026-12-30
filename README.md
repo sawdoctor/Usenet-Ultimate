@@ -9,6 +9,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.4"><img src="https://img.shields.io/badge/stable-v1.9.4-237345" alt="Stable v1.9.4" /></a>
+  <a href="https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.2-beta"><img src="https://img.shields.io/badge/beta-v1.10.2--beta-3568b8" alt="Beta v1.10.2-beta" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" /></a>
 </p>
 
@@ -35,9 +37,38 @@
 
 ---
 
+## Current releases
+
+Both releases close WebDAV requests when a player disconnects and improve searches for titles containing `&`. Choose stable for the standard build or beta for the additional search and caching improvements.
+
+| Channel | Docker image | Native builds and tests |
+| --- | --- | --- |
+| [Stable v1.9.4](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.4) | `ghcr.io/sawdoctor/usenet-ultimate:v1.9.4` | [77 tests passed](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/52733985493) |
+| [Beta v1.10.2-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.2-beta) | `ghcr.io/sawdoctor/usenet-ultimate:v1.10.2-beta` | [156 tests passed](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/52734484185) |
+
+Both images support `linux/amd64` and `linux/arm64`. The `latest` tag follows stable. If your Compose file pins a version, change the image tag to the release you want, then pull and recreate the container. Back up your config and reputation history first. Keep the previous image and backup for rollback. To confirm the running version, open `/health` on your UU server and check `version`.
+
+### What changed
+
+- **WebDAV playback** — In proxy and pipe modes, UU closes the upstream transfer after returning headers for a `HEAD` request. When a player disconnects, UU also cancels pending requests during startup, redirects, range retries and reconnects. A paused player that keeps its connection open may still buffer.
+- **Title searches** — Newznab, Prowlarr, NZBHydra and EasyNews now search for `Dungeons and Dragons S01` when the title is `Dungeons & Dragons S01`. UU sends a single spelling, with no extra search. Compact names like `AT&T`, display titles and ID searches stay unchanged.
+
+### Contributors
+
+This fork builds on [Usenet Ultimate by @DSmart33](https://github.com/DSmart33/Usenet-Ultimate).
+
+Thanks to [@wilb](https://github.com/wilb) for diagnosing ghost streams and proposing the [original WebDAV fix](https://github.com/DSmart33/Usenet-Ultimate/pull/52), and to [@agdimech](https://github.com/agdimech) for reporting the search issue and contributing the [original ampersand fix](https://github.com/DSmart33/Usenet-Ultimate/pull/51). We adapted their work for this fork in [stable PR #17](https://github.com/sawdoctor/Usenet-Ultimate/pull/17) and [beta PR #18](https://github.com/sawdoctor/Usenet-Ultimate/pull/18).
+
+The beta playback test used InfiniDysk 2.1.0, FFmpeg and a simulated local provider. Both modes returned the correct byte ranges and had zero active WebDAV transfers after disconnect. The search tests used mocked responses.
+
+[Docker quick start](#quick-start-with-docker) · [Installation](INSTALLATION.md) · [Configuration](SETUP.md) · [All releases](https://github.com/sawdoctor/Usenet-Ultimate/releases)
+
+<details>
+<summary>Earlier releases and upgrade notes</summary>
+
 ## What's New in v1.9.3 — Stable security and data integrity update
 
-**Available now:** [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3). Existing stable installations are recommended to update after backing up their configuration and reputation history.
+**Release notes** · [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3).
 
 - Reduces exposure of endpoint credentials, signed URLs and upstream diagnostics in logs and client error responses.
 - Removes sensitive URL/message fields from saved reputation data while preserving aggregate history. Prevents destructive writes when existing history cannot be loaded safely.
@@ -48,7 +79,7 @@
 image: ghcr.io/sawdoctor/usenet-ultimate:v1.9.3
 ```
 
-The stable `latest` tag points to the same multi-architecture image. Independent security retesting, 61 automated tests, and native AMD64 and ARM64 builds with isolated health, version and WebUI checks passed. See the [publication workflow](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/49117099398).
+Independent security retesting, 61 automated tests, and native AMD64 and ARM64 builds with isolated health, version and WebUI checks passed. See the [publication workflow](https://github.com/sawdoctor/Usenet-Ultimate/actions/runs/49117099398).
 
 Validated for the documented InfiniDysk/NzbDAV integration. Standalone SABnzbd has known limitations with multi-entry history removal and cancellation confirmation. Live ARM64 integration remains untested. Existing logs and backups are not scrubbed by this update. Retain the previous image and configuration backup for rollback.
 
@@ -58,7 +89,7 @@ This stable-only hotfix does not include beta search/performance changes. The co
 
 ## What's New in v1.10.1-beta
 
-**Available now:** [v1.10.1-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.1-beta). Existing beta users are recommended to update after backing up their configuration.
+**Release notes** · [v1.10.1-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.1-beta).
 
 - Includes the independently reviewed security and data integrity corrections from stable v1.9.3.
 - Improves compatible concurrent direct NZB download sharing and rate-limit protection.
@@ -73,13 +104,13 @@ The reviewed application revision passed 140 automated tests, independent securi
 
 Mixed Arr and direct download sharing still requires further integration. Standalone SABnzbd has known limitations with multi-entry history removal and cancellation confirmation. Live ARM64 integration remains untested.
 
-The previous beta remains available for rollback. Stable v1.9.3 and the stable `latest` image are unchanged.
+At publication, the stable image remained on v1.9.3.
 
 ---
 
 ## What's New in v1.10.0-beta
 
-**Previous beta release:** [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta). The current stable release is [v1.9.3](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.3); the `latest` image follows stable.
+**Release notes** · [v1.10.0-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.0-beta)
 
 For historical reference, the original beta image was:
 
@@ -214,8 +245,7 @@ worked, and the inspection endpoint reported both an empty per-indexer response
 and a failed request separately. Automated tests and native AMD64/ARM64 builds
 passed for the stable release.
 
-Docker image: `ghcr.io/sawdoctor/usenet-ultimate:v1.9.1` (also published as
-`latest`). See the [v1.9.1 release](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.1).
+Docker image: `ghcr.io/sawdoctor/usenet-ultimate:v1.9.1`. See the [v1.9.1 release](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.1).
 
 ---
 
@@ -499,6 +529,7 @@ environment:
 
 ---
 
+</details>
 
 ## Project Links
 
@@ -949,7 +980,7 @@ Then open `http://localhost:1337` in your browser. On first run you'll be prompt
 
 ```bash
 # Clone and install
-git clone https://github.com/sawdoctor/Usenet-Ultimate.git
+git clone https://github.com/sawdoctor/Usenet-Ultimate.git usenet-ultimate
 cd usenet-ultimate
 npm install
 
@@ -1367,7 +1398,9 @@ All persistent data lives in the `config/` directory (single Docker volume):
 
 ## Releasing
 
-The included release script handles version bumping, Docker builds, git tags, and GitHub releases:
+The [stable](.github/workflows/publish-v1.9.4.yml) and [beta](.github/workflows/publish-v1.10.2-beta.yml) publication workflows build from pinned commits. They run tests on both architectures and check each image offline before publishing. Only stable updates `latest`.
+
+For local releases, `release.sh` handles version bumps and Docker builds. Its `--beta` mode skips the Git tag and GitHub prerelease.
 
 ```bash
 ./release.sh patch                  # 1.0.0 -> 1.0.1

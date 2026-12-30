@@ -32,6 +32,12 @@ You'll need:
 
 Usenet Ultimate streams through [NzbDAV](https://github.com/nzbdav-dev/nzbdav), which runs as a separate container. The compose examples below include an NzbDAV service.
 
+### Choose a release
+
+The examples use `ghcr.io/sawdoctor/usenet-ultimate:latest` for stable releases. To pin a build, replace `latest` with the exact [release tag](https://github.com/sawdoctor/Usenet-Ultimate/releases), such as `v1.9.4` or `v1.10.2-beta`. A pinned tag stays on that version until you change it. After recreating the container, check the `version` field at `/health`.
+
+When moving servers, check both `NZBDAV_URL` (API) and `NZBDAV_WEBDAV_URL` (WebDAV) in your saved Compose settings if you use them. The ports can differ. Verify the WebDAV username and password separately, then check the dashboard connection and test playback.
+
 ### Pick your setup
 
 | Scenario | Choose this if… |
@@ -72,7 +78,7 @@ Contents:
 ```yaml
 services:
   usenet-ultimate:
-    image: ghcr.io/dsmart33/usenet-ultimate:latest
+    image: ghcr.io/sawdoctor/usenet-ultimate:latest
     container_name: usenet-ultimate
     ports:
       - "127.0.0.1:1337:1337"
@@ -245,7 +251,7 @@ services:
       - usenet-ultimate
 
   usenet-ultimate:
-    image: ghcr.io/dsmart33/usenet-ultimate:latest
+    image: ghcr.io/sawdoctor/usenet-ultimate:latest
     container_name: usenet-ultimate
     expose:
       - "1337"

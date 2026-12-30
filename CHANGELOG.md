@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.9.4](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.9.4) and [1.10.2-beta](https://github.com/sawdoctor/Usenet-Ultimate/releases/tag/v1.10.2-beta) - 2026-12-30
+
+### Fixed
+
+- Proxy and pipe playback close WebDAV transfers after returning `HEAD` metadata and cancel outstanding requests when a player disconnects, including during redirects, range retries and reconnects. Thanks to @wilb for [upstream PR #52](https://github.com/DSmart33/Usenet-Ultimate/pull/52).
+- Text searches replace a standalone `&` with `and` without issuing a second search. Compact names and ID searches are unchanged. Thanks to @agdimech for [upstream PR #51](https://github.com/DSmart33/Usenet-Ultimate/pull/51).
+
+See the [release history](https://github.com/sawdoctor/Usenet-Ultimate/releases) for intervening versions since 1.7.8.
+
 ## [1.7.8] - 2026-08-09
 
 ### Fixed
